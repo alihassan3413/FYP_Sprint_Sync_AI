@@ -7,6 +7,7 @@ namespace Tests\Feature\TimeTracking;
 use App\Modules\TimeTracking\Actions\RecordActivitySignalAction;
 use App\Modules\TimeTracking\Actions\SaveWorkScheduleAction;
 use App\Modules\TimeTracking\Contracts\TimeTotals;
+use App\Modules\TimeTracking\Data\ActivityWindow;
 use App\Modules\TimeTracking\Data\TimeEntrySource;
 use App\Modules\TimeTracking\Data\TimeQuery;
 use App\Modules\TimeTracking\Models\TimeEntry;
@@ -427,14 +428,11 @@ final class WorkdayTimezoneTest extends TestCase
         $this->startTimer();
         $this->at('2026-10-09 01:30');
 
-        $review = app(RecordActivitySignalAction::class)->handle(
-            $this->usman(),
-            CarbonImmutable::parse('2026-10-09 01:00', 'Asia/Karachi'),
-            CarbonImmutable::parse('2026-10-09 01:30', 'Asia/Karachi'),
-            60,
-            10_000,
-            50,
-        );
+        $from = CarbonImmutable::parse('2026-10-09 01:00', 'Asia/Karachi');
+        $review = null;
+        foreach ([0, 10] as $offset) {
+            $review = app(RecordActivitySignalAction::class)->handle($this->usman(), new ActivityWindow($from->addMinutes($offset), $from->addMinutes($offset + 10), 60, 59, 10_000, 10_000, 10_000));
+        }
         $this->assertSame('2026-10-08', $review?->work_date->toDateString());
 
         $this->at('2026-10-09 02:00');

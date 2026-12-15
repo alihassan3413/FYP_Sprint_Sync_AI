@@ -163,7 +163,8 @@ async function main(): Promise<void> {
         /* Stay in the tray: the timer lives on the server and in the menu bar. */
     });
 
-    powerMonitor.on('resume', () => void tracker.sync());
+    powerMonitor.on('suspend', () => tracker.noteSuspend(powerMonitor.getSystemIdleTime()));
+    powerMonitor.on('resume', () => void tracker.noteResume());
     app.on('browser-window-focus', () => void tracker.sync());
     setInterval(() => void tracker.tick(), TICK_MS);
 

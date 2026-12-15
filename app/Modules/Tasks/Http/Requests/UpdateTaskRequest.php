@@ -29,6 +29,7 @@ final class UpdateTaskRequest extends FormRequest
             'description' => ['nullable', 'string', 'max:5000'],
             'assigned_to' => ['nullable', 'integer'],
             'due_date' => ['nullable', 'date'],
+            'estimate_minutes' => ['nullable', 'integer', 'min:1', 'max:60000'],
             'sprint_id' => ['nullable', 'integer'],
         ];
     }

@@ -27,5 +27,7 @@ final readonly class TimeQuery
         public bool $billableOnly = false,
         /** @var list<int>|null */
         public ?array $projectIds = null,
+        /** @var list<int>|null */
+        public ?array $taskIds = null,
     ) {}
 }

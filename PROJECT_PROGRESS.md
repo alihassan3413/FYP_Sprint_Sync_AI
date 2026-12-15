@@ -19,6 +19,41 @@ Strict completion: **18 / 35 (51.4%)**. Counting the two Design Mismatches as
 satisfied-by-design (the recommended resolution): **20 / 35 (57.1%)**.
 Weighted (Complete=1, Design Mismatch=1, Partial=0.5): **74.3%**.
 
+Entry #71 fixed **five places that showed wrong information**:
+- **Paused status:** a manual pause now shows as Paused, not Offline.
+- **Night-shift workday:** Pulse, My Day and the Time page agree on one
+  workday.
+- **Estimate on create:** tasks can get an estimate when they're created.
+- **Task counters:** every counter uses one shared definition.
+- **Real presence:** "online now" means seen in the last 5 minutes.
+
+**No FR status changes.**
+
+Entry #70 added **My Day**: each team member plans the day by picking their
+SprintSync tasks or writing custom items, then marks them started and done.
+Managers see each plan, its blockers and the start and finish times in Team
+Pulse. **No FR status changes.**
+
+Entry #69 was a **UI/UX polish pass on Team Pulse**: a compact header and
+toolbar, summary chips, a scannable team list with a real mobile layout, and
+a reworked person drawer. No business logic changed. **No FR status changes.**
+
+Entry #68 added **Team Pulse**: a manager page showing who is working, idle,
+on lunch or offline right now, what they're on, what they tracked today, and
+estimate vs actual for the current task. Tasks gained an optional estimate.
+**No FR status changes.**
+
+Entry #67 hardened **idle detection and activity integrity**: idle comes only
+from the OS idle clock (media, pages and the window can't keep a timer
+active), and integrity now needs a sustained, consistent beat across
+consecutive windows before one review covers the whole period.
+**No FR status changes.**
+
+Entry #66 closed the **sleep/wake gap** in SprintSync Desktop idle detection: time a
+computer spent asleep with a timer running becomes idle time for review, but
+only when the app can prove the same timer ran straight through the sleep.
+**No FR status changes.**
+
 Entry #65 added **super-admin impersonation** ("View as" any non-admin user,
 with a banner and "Return to admin") and fixed the sidebar for users without a
 workspace. **No FR status changes.**
@@ -6627,6 +6662,529 @@ upcoming meetings):
 - a single-project filter.
 
 ESLint, vue-tsc, the build and the analytics tests are clean.
+
+### 66. Desktop sleep/wake idle reconciliation
+
+**Problem.** Idle detection reads the OS idle clock every 5 seconds, but the app
+does not run while the computer sleeps. Pressing a key on wake resets the
+clock, so a lid-closed absence stayed counted as work.
+
+**Before sleep.** On `powerMonitor` `suspend`, `Tracker::noteSuspend` writes a
+`SleepRecord` durably to `sprintsync-state.json`. It records:
+- user email, workspace and session public id;
+- the suspend time;
+- the OS idle seconds just before sleep;
+- the idle threshold;
+- the clock offset to SprintSync;
+- `resumedAt: null`.
+
+It only does this while the server's timer is running (also with queued changes
+applied) and idle detection is on. Otherwise it clears any record.
+
+**On wake.** `noteResume` stores `resumedAt` durably first, syncs with
+SprintSync, then calls `reconcileSleep`. Reconciliation needs a server view
+fetched after the wake and an empty queue. It requires:
+- the same user and workspace;
+- the same session, still `running`, not idle-paused and not on lunch;
+- a `running_since` no later than the suspend, so it wasn't paused and resumed
+  elsewhere during the sleep;
+- idle detection still on;
+- inactivity at least the larger of the recorded and current threshold.
+
+Inactivity runs from (suspend − idle-at-suspend) to the wake: 1:58 → 2:18 in
+the example.
+
+**Outcome.** If every check passes, it queues one `idle_pause` through the
+existing offline queue. The operation key is the record id, so it can only
+apply once, and the queue entry and cleared record are written together. If any
+check fails, the record is discarded. Records older than 24 hours are dropped.
+
+**Relaunch.** `init` and `tick` re-run reconciliation, so a wake recorded before
+a crash still finishes, and offline-at-wake retries when the connection
+returns. A record with no `resumedAt` (the app quit or crashed while asleep)
+can't prove when the gap ended, so it is discarded and nothing is paused.
+Signing out clears it.
+
+**Server.** Unchanged. The existing `IdlePauseTimerAction` stays the only way
+idle periods are created. It checks:
+- ownership (the named active session);
+- the policy in force when the idleness started;
+- the threshold (with slack);
+- that the timer is running;
+- that the request isn't a duplicate (operation key).
+
+It clamps idle to start no earlier than the last resume, so an earlier idle
+period can never overlap. Workday and timezone rules apply through the session.
+
+**Tests.**
+- Desktop `tracker.test.ts`, "sleep and wake" (12):
+  - a proven gap pauses from 1:58;
+  - the record is persisted while asleep;
+  - a short sleep does nothing;
+  - an earlier normal idle pause means nothing more is sent;
+  - stopped elsewhere, and paused-and-resumed elsewhere, both do nothing;
+  - lunch and idle detection off both do nothing;
+  - duplicate wake events send one key;
+  - offline at wake reconciles once when back online;
+  - a crash while asleep is discarded;
+  - a recorded wake finishes after a relaunch, once;
+  - another user's record is discarded.
+- A mutation check confirmed the continuity guard is covered.
+- Server `LunchAndIdleTest` (+4):
+  - a sleep-shaped report pauses from before the sleep and is idempotent;
+  - it never overlaps an earlier idle pause;
+  - nothing is added once the timer is already idle-paused;
+  - a gap shorter than the threshold returns 422.
+- Desktop: 68 tests, ESLint and typecheck clean.
+
+**Shipping.** Employees need a new desktop build: package it, then publish it
+with `desktop:publish-release`.
+
+### 67. Idle detection and activity integrity hardening
+
+**Idle.** Unchanged in code: it already used only the OS idle clock. The main
+process reads `powerMonitor.getSystemIdleTime()`, which comes from HID input
+(macOS `HIDIdleTime`, Windows `GetLastInputInfo`). Video, audio, page scripts,
+downloads, notifications and keep-screen-on power assertions don't reset it.
+- The window bridge has no channel that reports activity or resets
+  inactivity. Focus events only sync.
+- `trust.test.ts` pins the IPC channel list, checks that idle and activity are
+  fed only by `powerMonitor.getSystemIdleTime()`, and checks that the renderer
+  and preload never listen to input, focus or visibility events.
+- Linux caveat: under X11, some media players call `XResetScreenSaver`, which
+  resets the X idle counter.
+
+**Integrity: what was wrong.**
+- Each 10-minute window was judged alone, with a mean and coefficient of
+  variation (CV ≤ 3%, at least 20 resets). That gave one review per window,
+  so up to 6 an hour.
+- A single window could flag.
+- One-second sampling adds ±1 s noise. A 29–32 s jittered beat measured
+  2.5–3.8% CV and was mostly missed.
+- One stray touch pushed the CV over the limit.
+- A beat slower than 30 s never reached 20 resets.
+- The gap that crossed a window boundary was dropped.
+
+**Integrity: what it does now.**
+- **Desktop.** `ActivityMonitor` carries the last reset into the next window.
+  It now also sends the gap count and the 10th, 50th and 90th percentile gaps.
+  No raw timestamps are sent.
+- **Repetitive window.** Server-side `ActivityPattern` treats a window as
+  repetitive only when:
+  - it has at least 3 gaps;
+  - the median gap is between 5 s and 10 min;
+  - p10 and p90 lie within ±12% of the median, with a floor of ±2 s for
+    sampling precision. That means at least 80% of gaps sit on one beat.
+- **Streaks.** `time_activity_streaks` keeps one row per person: the
+  consecutive repetitive windows with the same beat (median within the band)
+  and no more than 2 minutes between them.
+- **Confidence.**
+  - 1 window: low, evidence only, no review.
+  - 2 windows and at least 12 gaps: medium. One review opens.
+  - 3 windows and at least 24 gaps: high. The same review is updated to cover
+    the whole period.
+  - An ordinary window deletes the streak.
+- **Reviews.** A decided review is never changed, and the same streak never
+  opens a second review. Wording: "Activity was unusually repetitive during
+  this period."
+- **Server checks.**
+  - Windows must be 9 to 12 minutes long.
+  - They must fall inside one of the person's timer sessions.
+  - Integrity must be on when the window ends.
+  - A re-sent window counts once.
+  - Hours never change.
+- **Older desktop apps** (mean and variation only) still count: variation
+  ≤ 3% is read as an even beat.
+- **Known false negatives** (accepted):
+  - Beats faster than 5 s can't be told apart from continuous genuine input
+    (fast typing, pen hover).
+  - Beats slower than about 3 minutes give fewer than 3 gaps per window.
+  - Jitter wider than about ±12% is missed.
+  - Windows from offline periods are skipped.
+
+**Tests.**
+- Desktop:
+  - `activity.test.ts` simulates real input through the once-a-second idle
+    clock: exact beat, jittered beat, human work, fast typing, ambiguous
+    rhythm, long idle, boundary carry and the privacy keys.
+  - `tracker.test.ts` covers YouTube, Netflix, local video, Spotify, a static
+    page, PDF reading, an untouched app and a locked screen, all with no
+    input (each pauses at the threshold), and genuine input (never pauses).
+  - `trust.test.ts` (3).
+  - 88 desktop tests, ESLint and typecheck clean.
+- Server: `ActivityIntegrityTest` (21) covers:
+  - one window is evidence only;
+  - 2 windows give medium, 3+ give high, with one review and one audit entry
+    for the whole period;
+  - jittered beat;
+  - ordinary work never flagged: human, fast typing, 8 s/43 s/1:20/14 s/2 min/
+    36 s, ambiguous, long idle, video, mixed, changing beat;
+  - a pattern that stops after one window;
+  - a break between windows;
+  - slow beats;
+  - a decided review is untouched;
+  - duplicate windows;
+  - no timer, wrong length, integrity off;
+  - hours unchanged;
+  - HTTP with new and older payloads.
+- Existing activity tests were updated to the streak rules in
+  `WorkTimeReportingTest`, `WorkdayTimezoneTest`, `DesktopAuthTest` and
+  `InvoiceTrackedHoursTest`.
+
+**Shipping.** Run the migration and release a new desktop build.
+
+### 68. Team Pulse
+
+**Page.** Sidebar → Team Pulse (`/{workspace}/team-pulse`,
+`TeamPulseController`, `time/pulse.vue`). It shows:
+- a compact summary row: working, idle, on lunch, offline, tracked today,
+  tasks completed today, people needing review;
+- one row per person: status, current task and project, when the timer
+  started, how long it has run, tracked today, tasks today, estimate vs actual
+  and open reviews;
+- filters (Everyone, Working now, Idle, Lunch, Offline, Needs review) and a
+  search over people, projects and tasks. Both run on the server;
+- a side drawer (`?person=`, loaded as a lazy Inertia prop) with three
+  sections:
+  - **Now**: status, task, project, timer start, running time, estimate,
+    actual, and remaining or variance;
+  - **Today**: tracked, expected (from the schedule), idle, lunch, tasks
+    worked, tasks completed;
+  - **Timeline and worked on**: a timeline and each task worked on today.
+
+**Status comes only from the active timer.** Running is Working. A paused
+timer with `pause_reason = idle` is Idle. Lunch state is Lunch. A manual pause
+or no timer is Offline. There is no second presence system.
+
+**Timeline.** Built from `time_session_segments` (real running stretches),
+`time_idle_periods`, lunch entries, and the current stretch or lunch, all
+clipped to today. Gaps stay gaps. Manual entries have no times, so they don't
+appear on it.
+
+**Today.** "Today" is the workspace's calendar day. Tracked today is work
+entries filed under today, plus an active timer that started today. An active
+timer has no entry yet, so nothing is counted twice. An overnight timer that
+started yesterday stays with the day it will be filed under.
+
+**Estimates.** New nullable `tasks.estimate_minutes`, set in the task modal
+in hours. Actual is all recorded work on the task plus any active timers on
+it. It is shown as Estimated / Actual / Remaining, or as Variance when over.
+No scores.
+
+**Access.**
+- The page needs the existing `viewTeam` time permission: the owner, or a role
+  with time view, edit or approve. Members and client guests get 403.
+- Project and task names show only for projects in `accessibleProjectsFor`.
+  Other time still counts, labelled "Restricted project", and search never
+  matches it.
+
+**Performance.** A fixed number of grouped queries, whatever the team size:
+people, active sessions, today's totals (`TimeTotals::grouped` by person and
+task), open reviews, task estimates, task actuals (new `TimeQuery::taskIds`)
+and tasks completed today. A test checks that the query count stays the same
+when the team grows from 1 to 13 people with timers.
+
+**Live updates.**
+- `TimerOperationLog::record` dispatches `TeamTimerChanged` after commit. Every
+  timer action already goes through it: start, pause, resume, stop, lunch
+  start and end, idle pause.
+- The event goes to the private `time.{workspace}` channel, which needs
+  `viewTeam`.
+- The payload is only the person's public id. The page then does a partial
+  Inertia reload, so authorization stays on the server.
+- A 60 s poll is the fallback, and also covers the server-side abandoned-timer
+  stop. Running durations tick in the browser.
+
+**Also.** The Assistant's `UpdateTaskTool` keeps a task's estimate when it
+edits the task.
+
+**Tests.** `TeamPulseTest` (18) covers:
+- working, idle, lunch and offline people (manual pause too);
+- task-linked and project-only timers;
+- estimate vs actual, and a task with no estimate;
+- the workspace-timezone boundary (Asia/Karachi);
+- totals with several entries and no duplicates;
+- open review count and filter;
+- filters and search;
+- owner and delegated access, member, client and outsider denied;
+- removed people;
+- restricted projects masked and not searchable;
+- tasks completed today;
+- query count;
+- the broadcast;
+- saving and clearing an estimate.
+
+Related suites pass: TimeTracking, Tasks, Workspace, Assistant, Billing and
+Desktop (1,398 tests). Pint, ESLint and the production build are clean.
+vue-tsc reports only the two existing tsconfig `types` entry errors.
+
+**Shipping.** Run the migration (`estimate_minutes`). Live updates need the
+queue worker and Reverb, as board updates already do.
+
+### 69. Team Pulse UI/UX polish
+
+UI only. No changes to the backend, statuses, permissions, queries, timezone
+or realtime.
+
+**Problems found** (from before screenshots on desktop and at 375 px, light
+and dark):
+- **Header:** too tall (eyebrow, 28 px title, description and a timezone
+  line).
+- **Summary:** seven boxed cells with large numbers, stacking into four rows
+  on mobile.
+- **Search:** the placeholder was cut off by the ⌘K hint.
+- **Filter:** the six-option segmented control overflowed sideways on
+  mobile.
+- **Mobile list:** a clipped desktop table.
+- **Table:** eight columns at equal weight, and "Working on …" repeated on
+  every row.
+- **Drawer:** the close button showed a focus ring on open, over-estimate
+  variance was orange, and the link used the lime brand color.
+- **Focus:** closing the drawer didn't return focus to the row.
+
+**What changed** (`time/pulse.vue`):
+- **Header:** title plus "See what your team is working on today."
+- **Toolbar:** `AppSearchInput` (search icon, clear button, no shortcut hint)
+  and an `AppSelect` status filter with counts, labelled and sized to match.
+- **Summary:** one row of quiet chips (Working, Idle, Lunch, Offline, Needs
+  review) that also toggle the filter (`aria-pressed`). Tracked today,
+  completed and the timezone sit beside them as a muted line.
+- **Team list:** a semantic list of buttons, ordered Working, Idle, Lunch,
+  Offline (sorting the server's rows only, for display).
+  - The current task leads, with the project and context (idle or lunch
+    duration, paused, no task) underneath.
+  - The right side shows the current run with its start time, today's total
+    with the task count, and actual / estimate with "left" or "over" in
+    neutral text.
+  - Restricted projects get a lock icon.
+  - The open row is marked with a thin left bar.
+- **Mobile:** the same list becomes avatar, name and status, current work,
+  today's total and "Xm now". No horizontal scroll.
+- **Drawer:** four sections, separated by spacing and thin dividers.
+  - **Now**: task, context, running and started, and a neutral estimate bar.
+  - **Today**: tracked (and expected) as the lead figure, plus lunch, idle,
+    tasks and completed.
+  - **Timeline**: a thin bar, and rows with compact ranges ("4:24 – 6:04 PM").
+    Work is solid; idle and lunch are outlined.
+  - **Worked on**: task rows with Done / In progress tags.
+  - "Open in Time" is an outline button.
+- **Focus:** opening the drawer moves focus into it, and closing returns it
+  to the row.
+- **Loading:** a skeleton until the selected person's data arrives, and the
+  list dims while filters reload.
+- **Empty states:** no team ("Go to Team"), no search results and empty
+  filters ("Clear filters"), no timeline, no estimate.
+- **Reduced motion:** honoured everywhere.
+- **Shared fix:** `AppSearchInput` uses 16 px text on mobile, so iOS no
+  longer zooms on focus.
+
+**Components reused:** AppPageHeader, AppSearchInput, AppSelect, AppAvatar,
+AppEmptyState, Button, Sheet. No new components.
+
+**QA.**
+- Screenshots before and after on a scratch database (13 people in every
+  state, long names and tasks, a restricted project, a delegated viewer and
+  an empty workspace).
+- Playwright keyboard checks at 375, 768 and 1440 px: no horizontal
+  overflow, Enter opens the drawer with focus inside, Escape closes it and
+  returns focus to the row, and no unlabelled control.
+- TimeTracking (252), ESLint and the production build pass. vue-tsc reports
+  only the two existing tsconfig `types` errors.
+
+### 70. My Day (daily plans) in Team Pulse
+
+**For each team member** (sidebar → My Day, `/{workspace}/my-day`,
+`DailyPlanController`, `time/plan.vue`):
+- **Add items.** Pick an open SprintSync task or write a custom item.
+  - The picker is AppSelect, searchable, grouped "Assigned to you" then
+    "Other open tasks".
+  - It only lists projects the person can open, and leaves out tasks already
+    on the plan.
+- **Start and Done.** The server records the times.
+  - Done can be undone with Reopen, which keeps the start time.
+  - An item that was never started gets both times when it's marked done.
+- **Remove.** Only items that haven't been started can be removed, so the day
+  keeps an accurate record.
+- **Blockers.** One free-text field per day.
+- **Carry over.** Copies the unfinished items from the most recent previous
+  plan into today, skipping duplicates.
+- **History.** The last 7 days, read-only.
+- **Tracked time.** Task items show the time tracked on that task today, from
+  the timer.
+
+**Rules** (`ManageDailyPlanAction`):
+- **Workday.** It follows the workspace timezone.
+- **Past days are read-only.** Only today's plan can change.
+- **No duplicates.** A task appears at most once per day (unique constraint).
+- **Limit.** 30 items per day.
+- **Safe changes.** State changes are conditional updates, so repeats or
+  double-clicks change nothing.
+- **Reads.** Opening the page doesn't create a plan.
+- **Access.** Anyone who can track time can plan; client guests can't.
+  People only ever change their own items (anyone else gets 404).
+- **Live updates.** Every change sends the existing `TeamTimerChanged`
+  broadcast, so Team Pulse refreshes live.
+
+**Kept separate from the timer.** The timer stays the source of truth for
+"working now" and tracked time; the plan is what the person says they're
+working on. Marking a plan item done doesn't complete the SprintSync task, and
+starting one doesn't start a timer.
+
+**In Team Pulse:**
+- **Rows** show plan progress (for example 2/4) and a blocker icon.
+- **Summary and filter.** A new "Blocked" chip and filter option, plus
+  `checked_in` and `blocked` in the summary.
+- **Search** also matches today's plan items.
+- **Drawer.** A new "Today's plan" section: the blocker callout, then each
+  item with its status, task or custom label, project, start time, done time
+  and tracked time.
+- **Restricted projects.** Task items in a project the viewer can't open show
+  no title, under "Restricted project", and search doesn't match them.
+
+**Data.** New `daily_plans` (one per person per workday) and
+`daily_plan_items` tables, and a `PlanItemStatus` enum (Planned, InProgress,
+Done).
+
+**Tests.** `DailyPlanTest` (16) covers:
+- opening the page doesn't write;
+- adding a task and a custom item, and the picker order;
+- no duplicate tasks;
+- validation;
+- restricted tasks refused;
+- start and done times;
+- complete without start, and reopen;
+- remove only before starting;
+- past days read-only, carry over, history;
+- the workspace-timezone workday;
+- people can't change others' items;
+- client guests and people without a profile;
+- the 30-item limit;
+- Team Pulse plans, blockers, times, filter and search;
+- restricted masking;
+- live-update broadcasts.
+
+TimeTracking passes (268). Pint, ESLint and the production build are clean.
+vue-tsc reports only the two existing tsconfig `types` errors. Checked visually
+at 1440 and 375 px in light and dark, with no horizontal overflow.
+
+**Shipping.** Run the migration.
+
+### 71. Correctness fixes before go-live (five wrong figures)
+
+**1. A manual pause showed as "Offline" in Team Pulse.**
+- `TeamPulse::status()` now returns `paused` for a manual pause on an active
+  timer.
+  - Idle still means only the desktop idle-pause.
+  - Offline means no active timer.
+- The new status appears everywhere: summary count, filter, chip, select
+  option, row dot and label ("Paused 12m · Project"), drawer, sort order.
+- **Tests:** working → paused → resumed → stopped with exact counts; a paused
+  person is never counted as working or offline; an idle pause is not
+  counted as paused.
+
+**2. Night shifts disagreed about "today".**
+- **One rule** (`Schedules::currentWorkday`): a person's "today" is the
+  running timer's workday, otherwise their scheduled shift's workday. Without
+  a schedule, it's the workspace calendar day.
+- **Team Pulse.** Each person uses their own workday, via a batched resolver
+  (`Schedules::versions` / `pick` / `currentWorkdayUsing`) with no
+  per-person queries. It applies to:
+  - totals and tasks-today;
+  - the plan summary and the Blocked filter;
+  - search;
+  - expected hours;
+  - the drawer timeline, now built from the timer sessions that belong to
+    that workday, plus that workday's lunches.
+- **Other pages.** The Time page's today and My Day's plan date use the same
+  rule. Historical entries are untouched.
+- **Old plans.** `php artisan time:realign-daily-plans`
+  (`RealignDailyPlansAction`) moves a plan dated by the old calendar rule
+  onto its workday, or merges it into the plan already there:
+  - duplicate tasks keep the earlier start and the more advanced status;
+  - blockers are combined;
+  - the one-plan-per-person-per-day unique key still holds.
+
+  It's idempotent, and a no-op in production because `daily_plans` ships in
+  this same release.
+- **Bug found and fixed:** the drawer crashed on lunch entries without start
+  and end times.
+- **Tests** (`NightShiftWorkdayTest`, Asia/Karachi, 7 PM–3 AM):
+  - at 00:30 Pulse, My Day and Time agree on the 12th, with the same plan and
+    totals;
+  - work after midnight joins the same plan and totals;
+  - after 03:00 a new workday starts;
+  - a day-shift person keeps the calendar day;
+  - merge and move realignment.
+
+**3. An estimate couldn't be set when creating a task.**
+- **Create modal.** Has "Estimate (hours)", with the same label, units and
+  server validation (whole minutes, 1–60000) as editing.
+- **Assistant.** `create_task` takes `estimate_minutes`, validates it, shows
+  it on the confirm card and returns it. `update_task` keeps the estimate.
+- **Tests:** web create with and without an estimate; invalid values refused
+  on create and edit; the assistant storing, refusing and keeping the
+  estimate.
+
+**4. Counters disagreed between Dashboard, Analytics and My Work.**
+- **Why:**
+  - Dashboard and Analytics (one action) counted the whole team, while My
+    Work defaults to "assigned to me".
+  - Overdue used UTC on Dashboard and Analytics but the workspace timezone on
+    My Work.
+  - Project health counted open and done by `completed_at`; everything else
+    used the done column.
+  - The `Task` scopes mixed both rules.
+  - `TaskFactory::done()` left `completed_at` empty.
+  - Analytics shows no hours at all, so "37h tracked" didn't come from it.
+- **One definition, on the `Task` model**, which every caller now uses:
+  - **Open:** not in a done column. Done columns are also what the Archive
+    lists.
+  - **Completed:** in a done column.
+  - **Overdue:** open and due before today in the workspace timezone.
+  - **Due today / due within N days:** the same workspace day.
+  - **Callers:** Analytics (and so Dashboard), project health, My Work, the
+    sprint completed counts and the assistant's find_tasks.
+- **Dashboard.** The cards no longer say "assigned": the task card shows how
+  many are open.
+- **Hours.** Time and Team Pulse both use `EntryTimeTotals`: active worked
+  entries including signed adjustments and idle kept as work; no lunch,
+  discarded idle or voided entries.
+- **Tests** (`CounterAgreementTest`):
+  - open, done, overdue, due-today and upcoming tasks across two projects
+    give identical counts on Dashboard, Analytics, My Work and project
+    health;
+  - Karachi-versus-UTC overdue;
+  - a restricted member's counts only include what they can see;
+  - Time and Pulse agree on hours across worked, manual, adjustment,
+    idle-kept, lunch, voided and discarded-idle entries.
+
+**5. Everyone showed as online forever.**
+- **Storage.** A new nullable, indexed `users.last_seen_at`.
+- **Writes.** `User::recordSeen()` writes at most once a minute. It's called
+  by the `RecordLastSeen` web middleware (skipped while impersonating) and by
+  desktop token requests, since the desktop app polls every 60 seconds.
+- **Online.** Means seen in the last 5 minutes (`User::isOnline()`).
+- **Display.** The Dashboard and team roster send `online` and the real
+  `last_active_at`. Online Now and the member dots use them, with "Just now"
+  or "3 min ago". `status` still means "has access".
+- **Team Pulse.** Ignores presence completely.
+- **Tests** (`PresenceTest`):
+  - 1 minute ago is online and 10 minutes ago is not;
+  - never seen is offline;
+  - writes are throttled (exactly 2 writes over 3 requests);
+  - desktop requests count;
+  - Pulse status ignores presence.
+
+**Results.** PHPUnit 2,130 passed, desktop Vitest 88 passed. Pint, ESLint
+and the production build are clean. vue-tsc reports only the two existing
+tsconfig `types` errors. Checked visually: Pulse with Paused, Online Now,
+the create-task estimate.
+
+**Migrations** (all additive):
+- `2026_11_18_190055_create_time_activity_streaks_table` (#67)
+- `2026_11_24_155905_add_estimate_minutes_to_tasks_table`
+- `2026_12_15_084056_create_daily_plans_tables`
+- `2026_12_15_103744_add_last_seen_at_to_users_table`
 
 ## Next recommended task (updated 2026-08-20, after entry #55)
 

@@ -38,6 +38,7 @@ final class CreateTaskAction
             'description' => $data->description,
             'assigned_to' => $data->assigned_to,
             'due_date' => $data->due_date,
+            'estimate_minutes' => $data->estimate_minutes,
             'sprint_id' => $data->sprint_id,
             'board_column_id' => $column?->id,
             'completed_at' => $column?->is_done === true ? now() : null,

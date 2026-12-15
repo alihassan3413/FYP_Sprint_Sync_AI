@@ -102,6 +102,12 @@ final class CreateTaskTool implements AssistantTool, DefersConfirmation, Provide
                     'format' => 'date',
                     'description' => 'Optional due date as YYYY-MM-DD, resolved against the current date above.',
                 ],
+                'estimate_minutes' => [
+                    'type' => 'integer',
+                    'description' => 'Optional time estimate in whole minutes (2 hours = 120). Leave out when the user gave no estimate.',
+                    'minimum' => 1,
+                    'maximum' => 60000,
+                ],
                 'board_list' => [
                     'type' => 'string',
                     'description' => 'Which list on the board the task starts in, as the user said it ("In Progress"). '
@@ -230,6 +236,10 @@ final class CreateTaskTool implements AssistantTool, DefersConfirmation, Provide
             $details['due_date'] = UntrustedText::inline((string) $args['due_date']) ?? '';
         }
 
+        if (isset($args['estimate_minutes']) && is_numeric($args['estimate_minutes'])) {
+            $details['estimate'] = ((int) $args['estimate_minutes']).' min';
+        }
+
         if ($this->namedList($args) !== '') {
             $details['list'] = UntrustedText::inline((string) $this->namedList($args)) ?? '';
         }
@@ -356,6 +366,16 @@ final class CreateTaskTool implements AssistantTool, DefersConfirmation, Provide
             }
         }
 
+        $estimate = $args['estimate_minutes'] ?? null;
+
+        if ($estimate !== null && (filter_var($estimate, FILTER_VALIDATE_INT) === false || (int) $estimate < 1 || (int) $estimate > 60000)) {
+            return [
+                'success' => false,
+                'error_code' => 'invalid_estimate',
+                'error' => 'The estimate must be a whole number of minutes between 1 and 60000.',
+            ];
+        }
+
         $task = $this->action->handle($project, $user, StoreTaskData::from([
             'title' => $title,
             'description' => isset($args['description']) ? trim((string) $args['description']) : null,
@@ -363,6 +383,7 @@ final class CreateTaskTool implements AssistantTool, DefersConfirmation, Provide
             'due_date' => $dueDate,
             'sprint_id' => $sprint?->id,
             'board_column_id' => $column?->id,
+            'estimate_minutes' => $estimate === null ? null : (int) $estimate,
         ]));
 
         $result = [
@@ -374,6 +395,7 @@ final class CreateTaskTool implements AssistantTool, DefersConfirmation, Provide
                 'project_name' => UntrustedText::inline($project->name),
                 'assignee_name' => UntrustedText::inline($assignee?->name),
                 'due_date' => $task->due_date?->toDateString(),
+                'estimate_minutes' => $task->estimate_minutes,
                 'sprint_id' => $task->sprint_id,
                 'sprint_name' => UntrustedText::inline($sprint?->name),
                 'board_list' => UntrustedText::inline($task->boardColumn?->name),

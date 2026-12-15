@@ -137,6 +137,7 @@ final class EntryTimeTotals implements TimeTotals
             ->when($query->projectId, fn (Builder $q) => $q->where('project_id', $query->projectId))
             ->when($query->projectIds !== null, fn (Builder $q) => $q->whereIn('project_id', $query->projectIds ?: [0]))
             ->when($query->taskId, fn (Builder $q) => $q->where('task_id', $query->taskId))
+            ->when($query->taskIds !== null, fn (Builder $q) => $q->whereIn('task_id', $query->taskIds ?: [0]))
             ->when($query->from, fn (Builder $q) => $q->whereDate('period_start', '>=', $query->from->toDateString()))
             ->when($query->to, fn (Builder $q) => $q->whereDate('period_start', '<=', $query->to->toDateString()))
             ->when($query->billableOnly, fn (Builder $q) => $q->where('billable', true));

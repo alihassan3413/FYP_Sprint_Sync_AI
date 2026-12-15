@@ -34,10 +34,11 @@ final class UpdateTaskAction
             'description' => $data->description,
             'assigned_to' => $data->assigned_to,
             'due_date' => $data->due_date,
+            'estimate_minutes' => $data->estimate_minutes,
             'sprint_id' => $data->sprint_id,
         ]);
 
-        if ($task->wasChanged(['title', 'description', 'due_date'])) {
+        if ($task->wasChanged(['title', 'description', 'due_date', 'estimate_minutes'])) {
             $this->auditLogger->handle(
                 $task->project->workspace,
                 $task->project,

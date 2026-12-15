@@ -34,6 +34,7 @@ export interface Member {
     status: MemberStatus;
     /** ISO datetime — when they were last active */
     last_active_at?: string | null;
+    online?: boolean;
     /** Optional avatar url */
     avatar_url?: string | null;
     /** True if this row is the current user */

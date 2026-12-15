@@ -313,6 +313,67 @@ final class LunchAndIdleTest extends TestCase
         $this->assertSame(3600, TimeSession::query()->sole()->accumulated_seconds);
     }
 
+    public function test_a_sleep_reported_on_wake_pauses_from_the_last_activity_before_sleep(): void
+    {
+        $this->policy(['idle_enabled' => true, 'idle_seconds' => 300]);
+        $this->begin('09:00:00');
+        $this->at('13:18:00');
+        $key = $this->key();
+
+        $this->idle('12:58:00', '13:18:00', $key)->assertOk()->assertJsonPath('timer.state', 'paused');
+        $this->idle('12:58:00', '13:18:00', $key)->assertOk();
+
+        $period = TimeIdlePeriod::query()->sole();
+        $this->assertSame('12:58:00', $period->started_at->format('H:i:s'));
+        $this->assertSame('13:18:00', $period->detected_at->format('H:i:s'));
+        $this->assertSame(3 * 3600 + 58 * 60, TimeSession::query()->sole()->accumulated_seconds);
+    }
+
+    public function test_a_wake_report_never_overlaps_an_earlier_idle_pause(): void
+    {
+        $this->policy(['idle_enabled' => true, 'idle_seconds' => 300]);
+        $this->begin('09:00:00');
+        $this->at('10:05:00');
+        $this->idle('10:00:00', '10:05:00')->assertOk();
+
+        $this->at('10:30:00');
+        $this->timer('resume')->assertOk();
+
+        $this->at('11:00:00');
+        $this->idle('10:20:00', '11:00:00')->assertOk();
+
+        $periods = TimeIdlePeriod::query()->orderBy('started_at')->get();
+        $this->assertCount(2, $periods);
+        $this->assertSame('10:30:00', $periods[1]->started_at->format('H:i:s'), 'idle starts no earlier than the last resume');
+        $this->assertTrue($periods[0]->ended_at->lessThanOrEqualTo($periods[1]->started_at));
+    }
+
+    public function test_a_wake_report_after_the_timer_was_already_idle_paused_adds_nothing(): void
+    {
+        $this->policy(['idle_enabled' => true, 'idle_seconds' => 300]);
+        $this->begin('09:00:00');
+        $this->at('13:05:00');
+        $this->idle('13:00:00', '13:05:00')->assertOk();
+
+        $this->at('13:40:00');
+        $this->idle('12:58:00', '13:40:00')->assertOk()->assertJsonPath('timer.state', 'paused');
+
+        $this->assertSame(1, TimeIdlePeriod::query()->count());
+        $this->assertSame(4 * 3600, TimeSession::query()->sole()->accumulated_seconds);
+    }
+
+    public function test_a_wake_report_shorter_than_the_threshold_is_refused(): void
+    {
+        $this->policy(['idle_enabled' => true, 'idle_seconds' => 300]);
+        $this->begin('09:00:00');
+        $this->at('13:03:00');
+
+        $this->idle('12:59:00', '13:03:00')->assertUnprocessable();
+
+        $this->assertSame(0, TimeIdlePeriod::query()->count());
+        $this->assertSame(TimerState::Running, TimeSession::query()->sole()->state);
+    }
+
     public function test_idle_never_interrupts_lunch(): void
     {
         $this->policy(['idle_enabled' => true, 'idle_seconds' => 300, 'lunch_enabled' => true, 'lunch_allowance_seconds' => 3600]);

@@ -65,7 +65,7 @@ const breadcrumbs: BreadcrumbItem[] = [
     },
 ];
 
-const onlineMembers = computed(() => props.members.filter((m) => m.status === 'active'));
+const onlineMembers = computed(() => props.members.filter((m) => m.online === true));
 
 const teamMembers = computed(() => props.members.filter((m) => m.status !== 'pending'));
 
@@ -224,7 +224,7 @@ const insightIsCritical = computed(() => props.insight?.severity === 'critical')
                     tone="lavender"
                     :label="isPersonalScope ? 'My tasks' : 'Team tasks'"
                     :value="taskProgress.total"
-                    :hint="taskProgress.total === 1 ? 'assigned' : 'assigned'"
+                    :hint="`${taskProgress.total - taskProgress.completed} open`"
                 >
                     <template #icon><ListTodo class="size-3.5" /></template>
                 </AppStatCard>
@@ -237,7 +237,7 @@ const insightIsCritical = computed(() => props.insight?.severity === 'critical')
                     <template #icon><AlertTriangle class="size-3.5 text-amber-500" /></template>
                 </AppStatCard>
 
-                <AppStatCard tone="indigo" label="Projects" :value="projects.length" :hint="projects.length === 1 ? 'assigned' : 'assigned'">
+                <AppStatCard tone="indigo" label="Projects" :value="projects.length" :hint="isPersonalScope ? 'yours' : 'you can open'">
                     <template #icon><FolderKanban class="size-3.5" /></template>
                 </AppStatCard>
             </div>

@@ -169,7 +169,7 @@ final class DashboardController
     private function members(Workspace $workspace, User $user): Collection
     {
         $accepted = $workspace->users()
-            ->select('users.id', 'users.name', 'users.email', 'users.avatar_path')
+            ->select('users.id', 'users.name', 'users.email', 'users.avatar_path', 'users.last_seen_at')
             ->get()
             ->map(fn (User $member) => [
                 'id' => $member->id,
@@ -177,7 +177,8 @@ final class DashboardController
                 'email' => $member->email,
                 'role' => $member->pivot->role,
                 'status' => 'active',
-                'last_active_at' => $member->id === $user->id ? now()->toIso8601String() : null,
+                'last_active_at' => $member->last_seen_at?->toIso8601String(),
+                'online' => $member->isOnline(),
                 'avatar_url' => $member->avatar_url,
                 'is_self' => $member->id === $user->id,
             ]);
@@ -191,6 +192,7 @@ final class DashboardController
                 'role' => $invitation->role->value,
                 'status' => 'pending',
                 'last_active_at' => null,
+                'online' => false,
                 'avatar_url' => null,
                 'is_self' => false,
             ]);

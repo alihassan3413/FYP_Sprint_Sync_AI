@@ -11,6 +11,7 @@ export interface Task {
     board_column_id: number;
     /** ISO date (YYYY-MM-DD), no time component */
     due_date: string | null;
+    estimate_minutes?: number | null;
     project_id: number;
     sprint_id: number | null;
     workspace_id: number;

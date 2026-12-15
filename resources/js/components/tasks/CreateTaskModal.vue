@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Sprint } from '@/lib/sprints';
-import { CalendarDays, Loader2, UserRound } from 'lucide-vue-next';
+import { CalendarDays, Loader2, Timer, UserRound } from 'lucide-vue-next';
 
 import type { TaskMember } from '@/lib/tasks';
 import type { SharedData } from '@/types';
@@ -33,6 +33,7 @@ const form = useForm<{
     assigned_to: number | null;
     due_date: string;
     sprint_id: string;
+    estimate_hours: string;
     attachment_ids: number[];
 }>({
     title: '',
@@ -40,6 +41,7 @@ const form = useForm<{
     assigned_to: null,
     due_date: '',
     sprint_id: '',
+    estimate_hours: '',
     attachment_ids: [],
 });
 
@@ -58,7 +60,10 @@ function submit() {
 
     form.attachment_ids = picker.value?.attachmentIds() ?? [];
 
-    form.post(workspaceRoute('workspace.projects.tasks.store', { project: props.projectId }), {
+    form.transform(({ estimate_hours, ...data }) => ({
+        ...data,
+        estimate_minutes: estimate_hours === '' ? null : Math.round(Number(estimate_hours) * 60),
+    })).post(workspaceRoute('workspace.projects.tasks.store', { project: props.projectId }), {
         preserveScroll: true,
         onSuccess: () => {
             emit('created');
@@ -146,9 +151,7 @@ function onKeydown(event: KeyboardEvent) {
                 <InputError :message="form.errors.description" />
             </div>
 
-            <!-- Three equal columns so the row reads as one band of metadata
-                 rather than the ragged two-column grid it used to be. -->
-            <div class="grid gap-4 sm:grid-cols-3">
+            <div class="grid gap-4 sm:grid-cols-2">
                 <div class="grid gap-1.5">
                     <Label class="flex items-center gap-1.5 text-sm font-medium">
                         <UserRound class="text-muted-foreground size-3.5" /> Assignee
@@ -178,6 +181,14 @@ function onKeydown(event: KeyboardEvent) {
                         </option>
                     </select>
                     <InputError :message="form.errors.sprint_id" />
+                </div>
+
+                <div class="grid gap-1.5">
+                    <Label for="task-estimate" class="flex items-center gap-1.5 text-sm font-medium">
+                        <Timer class="text-muted-foreground size-3.5" /> Estimate (hours)
+                    </Label>
+                    <Input id="task-estimate" v-model="form.estimate_hours" type="number" min="0.25" step="0.25" placeholder="e.g. 2.5" class="h-9" />
+                    <InputError :message="form.errors.estimate_minutes" />
                 </div>
             </div>
 

@@ -257,6 +257,7 @@ final class UpdateTaskTool implements AssistantTool, ProvidesConfirmationDetails
                 'assigned_to' => $assignedTo,
                 'due_date' => $dueDate,
                 'sprint_id' => $sprintId,
+                'estimate_minutes' => $task->estimate_minutes,
             ]));
         }
 

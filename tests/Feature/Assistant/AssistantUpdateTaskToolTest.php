@@ -163,6 +163,16 @@ final class AssistantUpdateTaskToolTest extends TestCase
         $this->assertSame('UI/UX modification', $fresh->title);
     }
 
+    public function test_an_estimate_is_kept_when_the_task_is_edited(): void
+    {
+        $task = $this->task(['estimate_minutes' => 240]);
+
+        $this->assertTrue($this->update(['task_id' => $task->id, 'title' => 'Renamed', 'due_date' => '2026-12-24'])['success']);
+
+        $this->assertSame(240, $task->fresh()->estimate_minutes);
+        $this->assertSame('Renamed', $task->fresh()->title);
+    }
+
     public function test_a_due_date_can_be_set_and_cleared(): void
     {
         $task = $this->task();

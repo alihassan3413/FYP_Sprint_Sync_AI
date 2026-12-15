@@ -32,7 +32,7 @@ withDefaults(defineProps<Props>(), {
             :name="member.name"
             :email="member.email"
             :src="member.avatar_url"
-            :status="memberPresence(member.status)"
+            :status="member.status === 'active' ? (member.online ? 'active' : 'offline') : memberPresence(member.status)"
             :placeholder="member.status === 'pending'"
             :size="size"
         />

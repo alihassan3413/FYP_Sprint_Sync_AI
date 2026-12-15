@@ -3,6 +3,7 @@ import type { Sprint } from '@/lib/sprints';
 import { CalendarClock, FolderKanban, Loader2, Paperclip, Pencil, User as UserIcon } from 'lucide-vue-next';
 
 import { formatBytes } from '@/lib/attachments';
+import { formatDuration } from '@/lib/time';
 import { formatDueDate, isOverdue, type BoardColumn, type Task, type TaskMember } from '@/lib/tasks';
 
 const props = defineProps<{
@@ -34,12 +35,14 @@ const form = useForm<{
     assigned_to: number | null;
     due_date: string;
     sprint_id: string;
+    estimate_hours: string;
 }>({
     title: '',
     description: '',
     assigned_to: null,
     due_date: '',
     sprint_id: '',
+    estimate_hours: '',
 });
 
 watch(
@@ -54,6 +57,7 @@ watch(
         form.assigned_to = props.task.assigned_to;
         form.due_date = props.task.due_date ?? '';
         form.sprint_id = props.task.sprint_id === null ? '' : String(props.task.sprint_id);
+        form.estimate_hours = props.task.estimate_minutes == null ? '' : String(+(props.task.estimate_minutes / 60).toFixed(2));
     },
     { immediate: true },
 );
@@ -64,7 +68,10 @@ const overdue = computed(() => (props.task ? isOverdue(props.task, currentColumn
 function submit() {
     if (!props.task || !props.canManage) return;
 
-    form.put(workspaceRoute('workspace.projects.tasks.update', { project: props.task.project_id, task: props.task.id }), {
+    form.transform(({ estimate_hours, ...data }) => ({
+        ...data,
+        estimate_minutes: estimate_hours === '' ? null : Math.round(Number(estimate_hours) * 60),
+    })).put(workspaceRoute('workspace.projects.tasks.update', { project: props.task.project_id, task: props.task.id }), {
         preserveScroll: true,
         onSuccess: () => {
             emit('updated');
@@ -142,6 +149,14 @@ function handleClose(value: boolean) {
                         </select>
                         <InputError :message="form.errors.sprint_id" />
                     </div>
+                    <AppFormInput
+                        id="edit-task-estimate"
+                        v-model="form.estimate_hours"
+                        type="number"
+                        label="Estimate (hours)"
+                        placeholder="e.g. 2.5"
+                        :error="form.errors.estimate_minutes"
+                    />
                 </div>
             </form>
 
@@ -170,6 +185,11 @@ function handleClose(value: boolean) {
                             <span>{{ task.due_date ? formatDueDate(task.due_date) : 'None' }}</span>
                             <span v-if="overdue">· Overdue</span>
                         </div>
+                    </div>
+
+                    <div v-if="task.estimate_minutes">
+                        <p class="text-muted-foreground text-[11px] font-semibold tracking-wide uppercase">Estimate</p>
+                        <p class="mt-1.5 text-sm tabular-nums">{{ formatDuration(task.estimate_minutes * 60) }}</p>
                     </div>
 
                     <div>

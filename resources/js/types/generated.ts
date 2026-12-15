@@ -150,6 +150,7 @@ export enum AuditAction {
     FINANCE_REPORTING_CURRENCY_CHANGED = 'finance.reporting_currency_changed',
     PERSON_CREATED = 'person.created',
     PERSON_UPDATED = 'person.updated',
+    PERSON_REMOVED = 'person.removed',
     PERSON_USER_LINKED = 'person.user_linked',
     PERSON_USER_UNLINKED = 'person.user_unlinked',
     PERSON_IMPORT_CONFIRMED = 'person.import_confirmed',
@@ -162,6 +163,8 @@ export enum AuditAction {
     ACCOUNT_DELETED = 'account.deleted',
     ACCOUNT_DESKTOP_SIGNED_IN = 'account.desktop_signed_in',
     ACCOUNT_DESKTOP_SIGNED_OUT = 'account.desktop_signed_out',
+    ACCOUNT_IMPERSONATION_STARTED = 'account.impersonation_started',
+    ACCOUNT_IMPERSONATION_ENDED = 'account.impersonation_ended',
 }
 export type AuditLogEntryData = {
     id: number;
@@ -236,6 +239,10 @@ export type BoardColumnData = {
     is_done: boolean;
     project_id: number;
 };
+export enum BoardShareAccess {
+    View = 'view',
+    Add = 'add',
+}
 export type ClientData = {
     public_id: string;
     name: string;
@@ -534,6 +541,11 @@ export type PersonData = {
     linked_user?: LinkedUserData;
     created_at: string;
 };
+export enum PlanItemStatus {
+    Planned = 'planned',
+    InProgress = 'in_progress',
+    Done = 'done',
+}
 export type PlatformMetricsData = {
     users_total: number;
     users_verified: number;
@@ -727,6 +739,7 @@ export type StoreTaskData = {
     assigned_to?: number;
     due_date?: string;
     sprint_id?: number;
+    estimate_minutes?: number;
     board_column_id?: number;
     attachment_ids: { [key: number]: number };
 };
@@ -769,6 +782,7 @@ export type TaskData = {
     description?: string;
     board_column_id: number;
     due_date?: string;
+    estimate_minutes?: number;
     project_id: number;
     sprint_id?: number;
     workspace_id: number;
@@ -836,6 +850,11 @@ export enum TimeEntrySource {
     Adjustment = 'adjustment',
     IdleKept = 'idle_kept',
     Lunch = 'lunch',
+}
+export enum TimePermission {
+    ViewTeam = 'time.view',
+    EditTeam = 'time.edit',
+    ApproveTeam = 'time.approve',
 }
 export type TimerData = {
     public_id: string;

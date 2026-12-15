@@ -7,6 +7,7 @@ namespace App\Modules\Workspace\Actions;
 use App\Models\User;
 use App\Modules\Audit\Models\AuditLog;
 use App\Modules\Projects\Models\Project;
+use App\Modules\TimeTracking\Models\TimeEntry;
 use App\Modules\Workspace\Data\FinancePermission;
 use App\Modules\Workspace\Data\WorkspaceCapabilities;
 use App\Modules\Workspace\Models\Workspace;
@@ -43,6 +44,7 @@ final class ResolveWorkspaceCapabilities
                 || $canInviteMembers,
             viewFinance: $workspace->allowsFinance($user, FinancePermission::View),
             viewTime: true,
+            viewTeamPulse: $user->can('viewTeam', [TimeEntry::class, $workspace]),
             createProjects: $canCreateProjects,
             manageWorkspace: $canManageWorkspace,
             manageMembers: $canManageMembers,
@@ -67,6 +69,7 @@ final class ResolveWorkspaceCapabilities
             viewWorkspaceSettings: false,
             viewFinance: false,
             viewTime: false,
+            viewTeamPulse: false,
             createProjects: false,
             manageWorkspace: false,
             manageMembers: false,

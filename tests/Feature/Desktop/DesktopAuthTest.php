@@ -254,9 +254,12 @@ final class DesktopAuthTest extends TestCase
             ->assertJsonPath('today_breakdown.lunch_paid', 1800)
             ->assertJsonPath('timer.state', 'paused');
 
-        $this->api('POST', route('desktop.time.activity', $this->workspace), $token, [
-            'window_start' => now()->subMinutes(10)->toIso8601String(), 'window_end' => now()->toIso8601String(), 'resets' => 20, 'mean_gap_ms' => 30000, 'variation_bp' => 0,
-        ])->assertOk()->assertExactJson(['received' => true]);
+        foreach ([20, 10] as $minutesAgo) {
+            $this->api('POST', route('desktop.time.activity', $this->workspace), $token, [
+                'window_start' => now()->subMinutes($minutesAgo)->toIso8601String(), 'window_end' => now()->subMinutes($minutesAgo - 10)->toIso8601String(),
+                'resets' => 20, 'mean_gap_ms' => 30000, 'variation_bp' => 0, 'gaps' => 20, 'p10_gap_ms' => 30000, 'median_gap_ms' => 30000, 'p90_gap_ms' => 30000,
+            ])->assertOk()->assertExactJson(['received' => true]);
+        }
         $this->assertSame(1, TimeReview::query()->where('kind', 'activity')->count());
     }
 }

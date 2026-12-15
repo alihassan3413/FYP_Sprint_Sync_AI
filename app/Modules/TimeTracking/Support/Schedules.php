@@ -9,6 +9,7 @@ use App\Modules\TimeTracking\Models\TimeSession;
 use App\Modules\TimeTracking\Models\WorkSchedule;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Collection;
 
 /**
  * Expected schedules. They never create hours: they are only compared with
@@ -53,8 +54,51 @@ final class Schedules
      */
     public function workday(Person $person, CarbonInterface $at, string $timezone): string
     {
+        return $this->workdayFor($this->for($person, $at), $at, $timezone);
+    }
+
+    public function currentWorkday(Person $person): string
+    {
+        $session = TimeSession::query()->where('active_person_id', $person->id)->first();
+
+        return $session === null ? $this->workday($person, now(), $person->workspace->timezone) : $this->workdayOf($session);
+    }
+
+    /**
+     * @return Collection<int, WorkSchedule>
+     */
+    public function versions(int $workspaceId): Collection
+    {
+        return WorkSchedule::query()->where('workspace_id', $workspaceId)->orderByDesc('effective_from')->orderByDesc('id')->get();
+    }
+
+    /**
+     * @param  Collection<int, WorkSchedule>  $versions
+     */
+    public function currentWorkdayUsing(Collection $versions, int $personId, ?TimeSession $session, string $timezone): string
+    {
+        $at = $session === null ? now() : $session->started_at;
+
+        return $this->workdayFor($this->pick($versions, $personId, $at), $at, $session === null ? $timezone : $session->timezone);
+    }
+
+    /**
+     * @param  Collection<int, WorkSchedule>  $versions
+     */
+    public function pick(Collection $versions, int $personId, CarbonInterface $at): ?WorkSchedule
+    {
         $at = CarbonImmutable::instance($at)->utc();
-        $schedule = $this->for($person, $at);
+        $latest = fn (?int $owner) => $versions->first(fn (WorkSchedule $version) => $version->person_id === $owner && $version->effective_from->lessThanOrEqualTo($at));
+
+        $own = $latest($personId);
+        $schedule = ($own !== null && ! $own->isEmpty()) ? $own : $latest(null);
+
+        return $schedule === null || $schedule->isEmpty() ? null : $schedule;
+    }
+
+    public function workdayFor(?WorkSchedule $schedule, CarbonInterface $at, string $timezone): string
+    {
+        $at = CarbonImmutable::instance($at)->utc();
 
         if ($schedule !== null) {
             $previousDay = $at->setTimezone($schedule->timezone)->startOfDay()->subDay();

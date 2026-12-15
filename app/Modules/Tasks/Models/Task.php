@@ -10,6 +10,7 @@ use App\Modules\Projects\Models\Project;
 use App\Modules\Projects\Models\Sprint;
 use App\Modules\Tasks\Database\Factories\TaskFactory;
 use App\Modules\Workspace\Models\Workspace;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -27,6 +28,7 @@ use Illuminate\Support\Carbon;
  * @property int $board_column_id
  * @property Carbon|null $due_date
  * @property Carbon|null $completed_at
+ * @property int|null $estimate_minutes
  * @property int $project_id
  * @property int|null $sprint_id
  * @property int $workspace_id
@@ -53,6 +55,7 @@ final class Task extends Model
         'description',
         'board_column_id',
         'due_date',
+        'estimate_minutes',
         'completed_at',
         'project_id',
         'sprint_id',
@@ -65,6 +68,7 @@ final class Task extends Model
         return [
             'due_date' => 'date',
             'completed_at' => 'datetime',
+            'estimate_minutes' => 'integer',
         ];
     }
 
@@ -108,27 +112,46 @@ final class Task extends Model
         return $this->assigned_to === $user->id;
     }
 
-    public function scopeOverdue(Builder $query): Builder
+    public static function todayIn(Workspace $workspace): string
     {
-        return $query
-            ->whereNotNull('due_date')
-            ->where('due_date', '<', now()->toDateString())
-            ->whereHas('boardColumn', fn (Builder $column) => $column->where('is_done', false));
-    }
-
-    public function scopeCompleted(Builder $query): Builder
-    {
-        return $query->whereNotNull('completed_at');
+        return CarbonImmutable::now($workspace->timezone)->toDateString();
     }
 
     public function scopeOpen(Builder $query): Builder
     {
-        return $query->whereNull('completed_at');
+        return $query->whereHas('boardColumn', fn (Builder $column) => $column->where('is_done', false));
+    }
+
+    public function scopeCompleted(Builder $query): Builder
+    {
+        return $query->whereHas('boardColumn', fn (Builder $column) => $column->where('is_done', true));
+    }
+
+    public function scopeOverdue(Builder $query, Workspace $workspace): Builder
+    {
+        return $query->open()->whereNotNull('due_date')->whereDate('due_date', '<', self::todayIn($workspace));
+    }
+
+    public function scopeDueToday(Builder $query, Workspace $workspace): Builder
+    {
+        return $query->whereDate('due_date', self::todayIn($workspace));
+    }
+
+    public function scopeDueWithin(Builder $query, Workspace $workspace, int $days): Builder
+    {
+        $today = CarbonImmutable::parse(self::todayIn($workspace));
+
+        return $query->whereDate('due_date', '>=', $today->toDateString())->whereDate('due_date', '<=', $today->addDays($days - 1)->toDateString());
     }
 
     public function isCompleted(): bool
     {
-        return $this->completed_at !== null;
+        return (bool) $this->boardColumn?->is_done;
+    }
+
+    public function isOverdue(Workspace $workspace): bool
+    {
+        return ! $this->isCompleted() && $this->due_date !== null && $this->due_date->toDateString() < self::todayIn($workspace);
     }
 
     /**

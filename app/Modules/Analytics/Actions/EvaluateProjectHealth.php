@@ -60,12 +60,10 @@ final class EvaluateProjectHealth
         /** @var Collection<int, Task> $tasks */
         $tasks = $project->tasks()->with(['assignee:id,name', 'boardColumn:id,is_done'])->get();
 
-        $completed = $tasks->filter(fn (Task $task) => $task->completed_at !== null);
-        $open = $tasks->reject(fn (Task $task) => $task->completed_at !== null);
+        $completed = $tasks->filter(fn (Task $task) => $task->isCompleted());
+        $open = $tasks->reject(fn (Task $task) => $task->isCompleted());
 
-        $overdue = $open->filter(
-            fn (Task $task) => $task->due_date !== null && $task->due_date->isBefore(now()->startOfDay()),
-        );
+        $overdue = $open->filter(fn (Task $task) => $task->isOverdue($project->workspace));
 
         $unassigned = $open->filter(fn (Task $task) => $task->assigned_to === null);
         $stale = $open->filter(fn (Task $task) => $task->updated_at?->lt(now()->subDays(self::STALE_DAYS)) === true);

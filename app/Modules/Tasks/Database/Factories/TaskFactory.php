@@ -52,7 +52,7 @@ final class TaskFactory extends Factory
 
     public function forColumn(BoardColumn $column): static
     {
-        return $this->state(fn () => ['board_column_id' => $column->id]);
+        return $this->state(fn () => ['board_column_id' => $column->id, 'completed_at' => $column->is_done ? now() : null]);
     }
 
     public function done(): static
@@ -62,6 +62,7 @@ final class TaskFactory extends Factory
                 ->where('project_id', $attributes['project_id'])
                 ->where('is_done', true)
                 ->value('id'),
+            'completed_at' => now(),
         ]);
     }
 

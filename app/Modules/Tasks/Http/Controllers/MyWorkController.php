@@ -9,7 +9,6 @@ use App\Modules\Tasks\Http\Requests\MyWorkRequest;
 use App\Modules\Tasks\Models\Task;
 use App\Modules\Workspace\Models\Workspace;
 use App\UserRole;
-use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
@@ -37,8 +36,6 @@ final class MyWorkController
             ? [$filters['project']]
             : ($filters['project'] !== null ? [] : $projects->pluck('id')->all());
 
-        $today = CarbonImmutable::now($workspace->timezone)->startOfDay();
-
         $tasks = Task::query()
             ->where('workspace_id', $workspace->id)
             ->whereIn('project_id', $projectIds)
@@ -46,11 +43,11 @@ final class MyWorkController
             ->when($filters['scope'] === 'mine', fn (Builder $query) => $query->where('assigned_to', $user->id))
             ->when($filters['assignee'] === 'unassigned', fn (Builder $query) => $query->whereNull('assigned_to'))
             ->when($filters['assignee'] !== null && $filters['assignee'] !== 'unassigned', fn (Builder $query) => $query->where('assigned_to', (int) $filters['assignee']))
-            ->when($filters['status'] === 'open', fn (Builder $query) => $query->whereHas('boardColumn', fn (Builder $column) => $column->where('is_done', false)))
-            ->when($filters['status'] === 'done', fn (Builder $query) => $query->whereHas('boardColumn', fn (Builder $column) => $column->where('is_done', true)))
-            ->when($filters['due'] === 'overdue', fn (Builder $query) => $query->whereNotNull('due_date')->whereDate('due_date', '<', $today->toDateString())->whereHas('boardColumn', fn (Builder $column) => $column->where('is_done', false)))
-            ->when($filters['due'] === 'today', fn (Builder $query) => $query->whereDate('due_date', $today->toDateString()))
-            ->when($filters['due'] === 'week', fn (Builder $query) => $query->whereDate('due_date', '>=', $today->toDateString())->whereDate('due_date', '<=', $today->addDays(6)->toDateString()))
+            ->when($filters['status'] === 'open', fn (Builder $query) => $query->open())
+            ->when($filters['status'] === 'done', fn (Builder $query) => $query->completed())
+            ->when($filters['due'] === 'overdue', fn (Builder $query) => $query->overdue($workspace))
+            ->when($filters['due'] === 'today', fn (Builder $query) => $query->dueToday($workspace))
+            ->when($filters['due'] === 'week', fn (Builder $query) => $query->dueWithin($workspace, 7))
             ->when($filters['due'] === 'none', fn (Builder $query) => $query->whereNull('due_date'))
             ->when($filters['search'] !== null, fn (Builder $query) => $query->where('title', 'like', '%'.str_replace(['%', '_'], ['\\%', '\\_'], $filters['search']).'%'))
             ->orderByRaw('due_date is null')
@@ -66,7 +63,7 @@ final class MyWorkController
                 'assignee' => $task->assignee === null ? null : ['id' => $task->assignee->id, 'name' => $task->assignee->name],
                 'sprint' => $task->sprint?->name,
                 'due_date' => $task->due_date?->toDateString(),
-                'is_overdue' => $task->due_date !== null && ! $task->boardColumn->is_done && $task->due_date->toDateString() < $today->toDateString(),
+                'is_overdue' => $task->isOverdue($workspace),
                 'url' => route('workspace.projects.show', ['workspace' => $workspace->slug, 'project' => $task->project_id, 'task' => $task->id]),
             ]);
 
@@ -76,7 +73,7 @@ final class MyWorkController
             'canViewAll' => $canViewAll,
             'projects' => $projects->map(fn (Project $project) => ['id' => $project->id, 'name' => $project->name])->values(),
             'assignees' => $canViewAll ? $this->assignees($workspace, $projects) : [],
-            'today' => $today->toDateString(),
+            'today' => Task::todayIn($workspace),
         ]);
     }
 

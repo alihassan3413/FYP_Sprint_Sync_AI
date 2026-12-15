@@ -97,6 +97,34 @@ final class AssistantCreateTaskToolTest extends TestCase
         $this->assertNull($task->assigned_to);
     }
 
+    public function test_a_task_is_created_with_an_estimate(): void
+    {
+        $result = $this->create($this->owner, ['project_id' => $this->project->id, 'title' => 'Estimated work', 'estimate_minutes' => 90]);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame(90, $result['task']['estimate_minutes']);
+        $this->assertSame(90, Task::query()->sole()->estimate_minutes);
+    }
+
+    public function test_a_task_is_created_without_an_estimate(): void
+    {
+        $this->create($this->owner, ['project_id' => $this->project->id, 'title' => 'No estimate']);
+
+        $this->assertNull(Task::query()->sole()->estimate_minutes);
+    }
+
+    public function test_an_invalid_estimate_is_refused_without_creating_anything(): void
+    {
+        foreach ([0, -5, 60001, 'two hours', 1.5] as $estimate) {
+            $result = $this->create($this->owner, ['project_id' => $this->project->id, 'title' => 'Bad estimate', 'estimate_minutes' => $estimate]);
+
+            $this->assertFalse($result['success']);
+            $this->assertSame('invalid_estimate', $result['error_code']);
+        }
+
+        $this->assertSame(0, Task::query()->count());
+    }
+
     public function test_a_new_task_lands_in_the_first_default_column(): void
     {
         $this->create($this->owner, ['project_id' => $this->project->id, 'title' => 'Anything']);

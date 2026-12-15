@@ -60,7 +60,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
       v-model="model"
       type="text"
       :placeholder="placeholder"
-      class="h-9 w-full rounded-lg border border-input bg-muted/40 pl-9 pr-16 text-sm transition-colors placeholder:text-muted-foreground focus:bg-background focus:outline-none focus:ring-2 focus:ring-ring/40"
+      class="h-9 w-full rounded-lg border border-input bg-muted/40 pl-9 pr-16 text-base transition-colors sm:text-sm placeholder:text-muted-foreground focus:bg-background focus:outline-none focus:ring-2 focus:ring-ring/40"
     />
 
     <button

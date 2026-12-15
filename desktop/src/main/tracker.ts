@@ -20,6 +20,8 @@ export interface Device {
 /** Ask SprintSync again this often while online (timer from another device, today's total). */
 export const REFRESH_EVERY_MS = 60_000;
 
+export const SLEEP_RECORD_TTL_MS = 24 * 3600 * 1000;
+
 /** Remind once when a timer has been running this long. */
 export const LONG_TIMER_SECONDS = 8 * 3600;
 
@@ -128,6 +130,7 @@ export class Tracker {
         }
 
         await this.sync();
+        await this.reconcileSleep();
     }
 
     async signIn(email: string, password: string): Promise<void> {
@@ -266,6 +269,123 @@ export class Tracker {
         await this.sync();
     }
 
+    noteSuspend(idleSeconds: number): void {
+        const { phase, user, workspace, policy } = this.state;
+        const timer = this.serverTimer;
+
+        if (
+            phase !== 'ready' ||
+            !user ||
+            !workspace ||
+            !policy?.idle_enabled ||
+            !policy.idle_seconds ||
+            !timer ||
+            timer.state !== 'running' ||
+            this.state.timer?.public_id !== timer.public_id ||
+            this.state.timer.state !== 'running'
+        ) {
+            this.store.update({ sleep: null });
+
+            return;
+        }
+
+        this.store.update({
+            sleep: {
+                id: randomUUID(),
+                user: user.email,
+                workspace,
+                session: timer.public_id,
+                suspendedAt: this.now(),
+                idleSecondsAtSuspend: Math.max(0, Math.floor(idleSeconds)),
+                idleThresholdSeconds: policy.idle_seconds,
+                clockOffsetMs: this.state.clockOffsetMs,
+                resumedAt: null,
+            },
+        });
+    }
+
+    async noteResume(): Promise<void> {
+        const record = this.store.get().sleep;
+
+        if (record && record.resumedAt === null) {
+            this.store.update({ sleep: { ...record, resumedAt: Math.max(this.now(), record.suspendedAt) } });
+        }
+
+        await this.sync();
+        await this.reconcileSleep();
+    }
+
+    async reconcileSleep(): Promise<void> {
+        const record = this.store.get().sleep;
+
+        if (!record) return;
+
+        if (record.resumedAt === null || this.now() - record.suspendedAt > SLEEP_RECORD_TTL_MS) {
+            this.store.update({ sleep: null });
+
+            return;
+        }
+
+        if (this.state.phase !== 'ready' || !this.state.online || this.lastRefreshAt < record.resumedAt) return;
+
+        const queue = this.store.get().queue;
+
+        if (queue.some((operation) => operation.id === record.id)) {
+            this.store.update({ sleep: null });
+
+            return;
+        }
+
+        if (queue.length > 0) return;
+
+        const timer = this.serverTimer;
+        const policy = this.state.policy;
+        const suspendedAt = record.suspendedAt + record.clockOffsetMs;
+        const idleStart = suspendedAt - record.idleSecondsAtSuspend * 1000;
+        const resumedAt = record.resumedAt + record.clockOffsetMs;
+        const runningSince = timer?.running_since ? Date.parse(timer.running_since) : Number.NaN;
+        const threshold = Math.max(record.idleThresholdSeconds, policy?.idle_seconds ?? 0);
+
+        const proven =
+            this.state.user?.email === record.user &&
+            this.state.workspace === record.workspace &&
+            timer !== null &&
+            timer.public_id === record.session &&
+            timer.state === 'running' &&
+            timer.pause_reason === null &&
+            timer.lunch_started_at === null &&
+            Number.isFinite(runningSince) &&
+            runningSince <= suspendedAt &&
+            policy?.idle_enabled === true &&
+            threshold > 0 &&
+            (resumedAt - Math.max(idleStart, runningSince)) / 1000 >= threshold;
+
+        if (!proven) {
+            this.store.update({ sleep: null });
+
+            return;
+        }
+
+        const operation: PendingOperation = {
+            id: record.id,
+            action: 'idle_pause',
+            workspace: record.workspace,
+            session: record.session,
+            occurredAt: new Date(resumedAt).toISOString(),
+            idleSince: new Date(Math.max(idleStart, runningSince)).toISOString(),
+            createdAt: new Date(this.now()).toISOString(),
+        };
+
+        this.store.update({ queue: [...queue, operation], sleep: null });
+        this.render();
+
+        const minutes = Math.round((resumedAt - Math.max(idleStart, runningSince)) / 60_000);
+        this.set({ notice: { kind: 'info', text: `Your computer was asleep. ${minutes} minutes are waiting for your review.` } });
+        this.events.notify('Timer paused', `Your computer was asleep for ${minutes} minutes. Open SprintSync to resume or review the idle time.`);
+
+        await this.sync();
+    }
+
     /** Activity integrity (only when the workspace turned it on): see ActivityMonitor. */
     sampleActivity(idleSeconds: number): void {
         const { policy, timer, workspace } = this.state;
@@ -352,6 +472,10 @@ export class Tracker {
 
         if (!this.state.online || this.store.get().queue.length > 0 || this.now() - this.lastRefreshAt >= REFRESH_EVERY_MS) {
             await this.sync();
+        }
+
+        if (this.store.get().sleep?.resumedAt) {
+            await this.reconcileSleep();
         }
 
         this.remindLongTimer();
@@ -512,7 +636,7 @@ export class Tracker {
     private forgetSession(message: string | null): void {
         this.secrets.clear();
         this.serverTimer = null;
-        this.store.update({ lastTimer: null, lastPolicy: null, queue: [] });
+        this.store.update({ lastTimer: null, lastPolicy: null, queue: [], sleep: null });
         this.activity.reset();
         this.set({
             phase: 'signed-out',

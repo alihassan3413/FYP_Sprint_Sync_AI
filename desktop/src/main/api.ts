@@ -102,6 +102,10 @@ export class SprintSyncApi {
             resets: window.resets,
             mean_gap_ms: window.meanGapMs,
             variation_bp: window.variationBp,
+            gaps: window.gaps,
+            p10_gap_ms: window.p10GapMs,
+            median_gap_ms: window.medianGapMs,
+            p90_gap_ms: window.p90GapMs,
         });
     }
 

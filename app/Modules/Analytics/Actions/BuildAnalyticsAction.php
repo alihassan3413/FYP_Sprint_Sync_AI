@@ -38,10 +38,9 @@ final class BuildAnalyticsAction
         $projectIds = $scopedProjectIds->values()->all();
 
         $totalTasks = $this->taskQuery($scope, $projectIds)->count();
-        $completedTasks = $this->taskQuery($scope, $projectIds)
-            ->whereHas('boardColumn', fn ($q) => $q->where('is_done', true))
-            ->count();
-        $overdueTasks = $this->taskQuery($scope, $projectIds)->overdue()->count();
+        $completedTasks = $this->taskQuery($scope, $projectIds)->completed()->count();
+        $workspace = $scope->accessibleProjects->first()?->workspace;
+        $overdueTasks = $workspace === null ? 0 : $this->taskQuery($scope, $projectIds)->overdue($workspace)->count();
 
         $from = ! empty($filters['from']) ? Carbon::parse($filters['from'])->startOfDay() : null;
         $to = ! empty($filters['to']) ? Carbon::parse($filters['to'])->endOfDay() : null;

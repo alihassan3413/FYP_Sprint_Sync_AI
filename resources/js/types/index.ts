@@ -65,6 +65,7 @@ export interface NavigationContext {
     finance: boolean;
     /** Time tracking: everyone except client guests. */
     time: boolean;
+    teamPulse?: boolean;
 }
 
 export interface SharedData extends PageProps {

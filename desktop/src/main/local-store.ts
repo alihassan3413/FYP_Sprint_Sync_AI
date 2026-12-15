@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 
-import type { PendingOperation, ServerTimer, TimePolicy } from '../shared/types';
+import type { PendingOperation, ServerTimer, SleepRecord, TimePolicy } from '../shared/types';
 import { readJson, writeJsonDurably } from './durable-file';
 
 /**
@@ -18,16 +18,35 @@ export interface LocalState {
     /** The last time rules SprintSync sent, so idle detection keeps working offline. */
     lastPolicy: TimePolicy | null;
     queue: PendingOperation[];
+    sleep: SleepRecord | null;
 }
 
-const EMPTY: LocalState = { workspace: null, selection: { project: null, task: null }, launchAtLogin: false, lastTimer: null, lastPolicy: null, queue: [] };
+const EMPTY: LocalState = { workspace: null, selection: { project: null, task: null }, launchAtLogin: false, lastTimer: null, lastPolicy: null, queue: [], sleep: null };
+
+function isSleepRecord(value: unknown): value is SleepRecord {
+    const record = value as SleepRecord | null | undefined;
+
+    return (
+        typeof record === 'object' &&
+        record !== null &&
+        typeof record.id === 'string' &&
+        typeof record.user === 'string' &&
+        typeof record.workspace === 'string' &&
+        typeof record.session === 'string' &&
+        Number.isFinite(record.suspendedAt) &&
+        Number.isFinite(record.idleSecondsAtSuspend) &&
+        Number.isFinite(record.idleThresholdSeconds) &&
+        Number.isFinite(record.clockOffsetMs) &&
+        (record.resumedAt === null || Number.isFinite(record.resumedAt))
+    );
+}
 
 export class LocalStore {
     private state: LocalState;
 
     constructor(private readonly path: string) {
         const stored = readJson<Partial<LocalState>>(path, {});
-        this.state = { ...EMPTY, ...stored, queue: Array.isArray(stored.queue) ? stored.queue : [] };
+        this.state = { ...EMPTY, ...stored, queue: Array.isArray(stored.queue) ? stored.queue : [], sleep: isSleepRecord(stored.sleep) ? stored.sleep : null };
     }
 
     static inFolder(folder: string): LocalStore {

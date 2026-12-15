@@ -84,7 +84,7 @@ final class ProjectController
             'clientPermissions' => $workspace->clientPermissionsFor($user),
             'sprints' => $canViewSprints
                 ? $project->sprints()
-                    ->withCount(['tasks', 'tasks as completed_tasks_count' => fn ($query) => $query->whereNotNull('completed_at')])
+                    ->withCount(['tasks', 'tasks as completed_tasks_count' => fn ($query) => $query->completed()])
                     ->orderByDesc('starts_on')
                     ->get()
                     ->map(SprintData::fromModel(...))

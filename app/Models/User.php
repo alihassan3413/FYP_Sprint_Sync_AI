@@ -60,7 +60,12 @@ class User extends Authenticatable implements MustVerifyEmail
      */
     protected $attributes = [
         'is_super_admin' => false,
+        'last_seen_at' => null,
     ];
+
+    public const int ONLINE_MINUTES = 5;
+
+    private const int SEEN_THROTTLE_SECONDS = 60;
 
     /**
      * @var list<string>
@@ -78,7 +83,24 @@ class User extends Authenticatable implements MustVerifyEmail
             'email_verified_at' => 'datetime',
             'password' => 'hashed',
             'is_super_admin' => 'boolean',
+            'last_seen_at' => 'datetime',
         ];
+    }
+
+    public function recordSeen(): void
+    {
+        if ($this->last_seen_at !== null && $this->last_seen_at->gt(now()->subSeconds(self::SEEN_THROTTLE_SECONDS))) {
+            return;
+        }
+
+        $this->last_seen_at = now();
+        self::query()->whereKey($this->getKey())->toBase()->update(['last_seen_at' => $this->last_seen_at]);
+        $this->syncOriginalAttribute('last_seen_at');
+    }
+
+    public function isOnline(): bool
+    {
+        return $this->last_seen_at !== null && $this->last_seen_at->gte(now()->subMinutes(self::ONLINE_MINUTES));
     }
 
     /**

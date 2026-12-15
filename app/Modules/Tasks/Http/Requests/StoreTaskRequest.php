@@ -29,6 +29,7 @@ final class StoreTaskRequest extends FormRequest
             'description' => ['nullable', 'string', 'max:5000'],
             'assigned_to' => ['nullable', 'integer'],
             'due_date' => ['nullable', 'date'],
+            'estimate_minutes' => ['nullable', 'integer', 'min:1', 'max:60000'],
             'sprint_id' => ['nullable', 'integer'],
             'attachment_ids' => ['nullable', 'array', 'max:'.(int) config('attachments.max_per_task')],
             'attachment_ids.*' => ['integer'],

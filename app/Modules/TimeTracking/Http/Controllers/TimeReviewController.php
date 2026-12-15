@@ -15,7 +15,6 @@ use App\Modules\TimeTracking\Models\TimeIdlePeriod;
 use App\Modules\TimeTracking\Models\TimeReview;
 use App\Modules\TimeTracking\Support\TimeAccess;
 use App\Modules\Workspace\Models\Workspace;
-use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -61,14 +60,7 @@ final class TimeReviewController
 
     public function activity(ActivitySignalRequest $request, Workspace $workspace, RecordActivitySignalAction $action): JsonResponse
     {
-        $action->handle(
-            $this->me($request, $workspace),
-            CarbonImmutable::parse((string) $request->validated('window_start'))->utc(),
-            CarbonImmutable::parse((string) $request->validated('window_end'))->utc(),
-            (int) $request->validated('resets'),
-            (int) $request->validated('mean_gap_ms'),
-            (int) $request->validated('variation_bp'),
-        );
+        $action->handle($this->me($request, $workspace), $request->window());
 
         /* The result isn't returned: the app doesn't need to know, and nothing changes for the person. */
         return response()->json(['received' => true]);

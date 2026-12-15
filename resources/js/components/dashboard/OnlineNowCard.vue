@@ -9,7 +9,7 @@
 import { Link } from '@inertiajs/vue3';
 import { computed } from 'vue';
 
-import type { Member } from '@/lib/members';
+import { formatLastActive, type Member } from '@/lib/members';
 
 interface Props {
     members: Member[];
@@ -59,7 +59,7 @@ const roleLabel: Record<NonNullable<Member['role']>, string> = {
                         <span v-if="m.is_self" class="text-muted-foreground ml-0.5 text-[10.5px] font-medium"> · you </span>
                     </p>
                     <p class="text-muted-foreground truncate text-[10.5px]">
-                        {{ m.role ? roleLabel[m.role] : '' }}
+                        {{ m.role ? roleLabel[m.role] : '' }}<template v-if="m.last_active_at"> · {{ formatLastActive(m.last_active_at) }}</template>
                     </p>
                 </div>
             </li>

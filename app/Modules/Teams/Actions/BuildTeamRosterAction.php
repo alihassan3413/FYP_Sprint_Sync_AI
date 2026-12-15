@@ -24,7 +24,7 @@ final class BuildTeamRosterAction
         $canSeeInviteLinks = $viewer->can('invite', $workspace);
 
         $members = $workspace->users()
-            ->select('users.id', 'users.name', 'users.email', 'users.avatar_path')
+            ->select('users.id', 'users.name', 'users.email', 'users.avatar_path', 'users.last_seen_at')
             ->orderBy('users.name')
             ->get()
             ->map(fn (User $member) => [
@@ -35,7 +35,8 @@ final class BuildTeamRosterAction
                 'workspace_role_id' => $member->pivot->workspace_role_id,
                 'workspace_role_name' => $customRoleNames->get($member->pivot->workspace_role_id),
                 'status' => 'active',
-                'last_active_at' => $member->id === $viewer->id ? now()->toIso8601String() : null,
+                'last_active_at' => $member->last_seen_at?->toIso8601String(),
+                'online' => $member->isOnline(),
                 'avatar_url' => $member->avatar_url,
                 'is_self' => $member->id === $viewer->id,
                 'invite_url' => null,
@@ -54,6 +55,7 @@ final class BuildTeamRosterAction
                 'workspace_role_name' => $customRoleNames->get($invitation->workspace_role_id),
                 'status' => 'pending',
                 'last_active_at' => null,
+                'online' => false,
                 'avatar_url' => null,
                 'is_self' => false,
                 'invite_url' => $canSeeInviteLinks

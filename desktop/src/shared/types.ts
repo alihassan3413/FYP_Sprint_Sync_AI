@@ -54,6 +54,18 @@ export interface PendingOperation {
     createdAt: string;
 }
 
+export interface SleepRecord {
+    id: string;
+    user: string;
+    workspace: string;
+    session: string;
+    suspendedAt: number;
+    idleSecondsAtSuspend: number;
+    idleThresholdSeconds: number;
+    clockOffsetMs: number;
+    resumedAt: number | null;
+}
+
 /** The workspace's time rules, from SprintSync (never set locally). */
 export interface TimePolicy {
     version: string | null;

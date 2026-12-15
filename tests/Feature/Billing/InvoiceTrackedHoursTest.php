@@ -24,7 +24,6 @@ use App\Modules\TimeTracking\Actions\AddHistoricalHoursAction;
 use App\Modules\TimeTracking\Actions\AddManualTimeAction;
 use App\Modules\TimeTracking\Actions\EndLunchAction;
 use App\Modules\TimeTracking\Actions\ManageTimeOffAction;
-use App\Modules\TimeTracking\Actions\RecordActivitySignalAction;
 use App\Modules\TimeTracking\Actions\ResolveTimeReviewAction;
 use App\Modules\TimeTracking\Actions\SaveTimePolicyAction;
 use App\Modules\TimeTracking\Actions\StartLunchAction;
@@ -32,6 +31,7 @@ use App\Modules\TimeTracking\Actions\StartTimerAction;
 use App\Modules\TimeTracking\Actions\StopTimerAction;
 use App\Modules\TimeTracking\Data\LeaveType;
 use App\Modules\TimeTracking\Data\OvertimeMode;
+use App\Modules\TimeTracking\Data\ReviewKind;
 use App\Modules\TimeTracking\Models\TimeReview;
 use App\UserRole;
 use Carbon\CarbonImmutable;
@@ -344,7 +344,10 @@ final class InvoiceTrackedHoursTest extends TestCase
         $this->hours('Muhammad Usman Ghani', 3600 * 100);
         app(SaveTimePolicyAction::class)->handle($this->workspace, ['idle_enabled' => false, 'idle_seconds' => null, 'weekly_target_seconds' => null, 'lunch_enabled' => false, 'lunch_allowance_seconds' => null, 'overtime_mode' => OvertimeMode::TrackOnly, 'integrity_enabled' => true], $this->owner);
         $this->travelTo('2026-10-15 10:30:00');
-        app(RecordActivitySignalAction::class)->handle($this->person('Muhammad Usman Ghani'), CarbonImmutable::parse('2026-10-15 10:05:00'), CarbonImmutable::parse('2026-10-15 10:25:00'), 40, 30000, 50);
+        TimeReview::query()->forceCreate([
+            'workspace_id' => $this->workspace->id, 'person_id' => $this->person('Muhammad Usman Ghani')->id, 'kind' => ReviewKind::Activity, 'severity' => 'review',
+            'work_date' => '2026-10-15', 'subject_key' => 'activity:test', 'seconds' => 1200, 'summary' => 'Activity was unusually repetitive during this period.',
+        ]);
         $invoice = $this->october();
 
         $result = app(InvoiceAutomationSafety::class)->evaluate($invoice, CarbonImmutable::parse('2026-11-03'));

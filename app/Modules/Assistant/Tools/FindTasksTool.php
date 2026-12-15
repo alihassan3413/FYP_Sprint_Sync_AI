@@ -157,7 +157,7 @@ final class FindTasksTool implements AssistantTool
         }
 
         $status = (string) ($args['status'] ?? 'open');
-        $candidates = $this->candidates($projects, $status, $assigneeFilter);
+        $candidates = $this->candidates($workspace, $projects, $status, $assigneeFilter);
         $query = isset($args['query']) ? trim((string) $args['query']) : '';
         $limit = max(1, min(self::MAX_RESULTS, (int) ($args['limit'] ?? self::MAX_RESULTS)));
 
@@ -246,14 +246,14 @@ final class FindTasksTool implements AssistantTool
      * @param  Collection<int, Project>  $projects
      * @return Collection<int, Task>
      */
-    private function candidates(Collection $projects, string $status, User|string|null $assignee): Collection
+    private function candidates(Workspace $workspace, Collection $projects, string $status, User|string|null $assignee): Collection
     {
         return Task::query()
             ->with(['assignee:id,name,email', 'boardColumn:id,name,is_done', 'sprint:id,name', 'project:id,name'])
             ->whereIn('project_id', $projects->pluck('id'))
             ->when($status === 'open', fn (Builder $query) => $query->open())
             ->when($status === 'done', fn (Builder $query) => $query->completed())
-            ->when($status === 'overdue', fn (Builder $query) => $query->overdue())
+            ->when($status === 'overdue', fn (Builder $query) => $query->overdue($workspace))
             ->when($assignee === 'unassigned', fn (Builder $query) => $query->whereNull('assigned_to'))
             ->when($assignee instanceof User, fn (Builder $query) => $query->where('assigned_to', $assignee->id))
             ->latest('id')
@@ -341,9 +341,7 @@ final class FindTasksTool implements AssistantTool
             'assignee_name' => UntrustedText::inline($task->assignee?->name),
             'assignee_email' => UntrustedText::inline($task->assignee?->email),
             'due_date' => $task->due_date?->toDateString(),
-            'is_overdue' => ! $task->isCompleted()
-                && $task->due_date !== null
-                && $task->due_date->lessThan(now()->startOfDay()),
+            'is_overdue' => $task->isOverdue($workspace),
             'sprint_name' => UntrustedText::inline($task->sprint?->name),
             'url' => route('workspace.projects.show', [
                 'workspace' => $workspace->slug,

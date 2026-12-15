@@ -530,6 +530,44 @@ describe('idle detection', () => {
         expect(setup.server.calls.filter((call) => call.action === 'idle_pause')).toHaveLength(1);
     });
 
+    async function idleRunning() {
+        const setup = setUp();
+        setup.server.policy = { ...setup.server.policy, idle_enabled: true, idle_seconds: 300 };
+        await readyWithProject(setup);
+        await setup.tracker.start();
+
+        return setup;
+    }
+
+    async function osIdleClock(setup: ReturnType<typeof setUp>, minutes: number, lastInputAt: (second: number) => number) {
+        for (let second = 0; second <= minutes * 60; second += 5) {
+            setup.at(`10:${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')}`);
+            await setup.tracker.checkIdle(second - lastInputAt(second));
+        }
+    }
+
+    it.each(['a YouTube video', 'a Netflix film', 'a local video file', 'Spotify music', 'a static page', 'a PDF being read', 'an untouched app', 'a locked screen'])(
+        'pauses at the threshold during %s with no input, because only the OS idle clock counts',
+        async () => {
+            const setup = await idleRunning();
+
+            await osIdleClock(setup, 20, () => 0);
+
+            const pauses = setup.server.calls.filter((call) => call.action === 'idle_pause');
+            expect(pauses).toHaveLength(1);
+            expect(pauses[0]).toMatchObject({ idleSince: '2026-10-12T10:00:00.000Z', occurredAt: '2026-10-12T10:05:00.000Z' });
+        },
+    );
+
+    it('never pauses while there is genuine input', async () => {
+        const setup = await idleRunning();
+
+        await osIdleClock(setup, 20, (second) => second - (second % 240));
+
+        expect(setup.server.calls.filter((call) => call.action === 'idle_pause')).toHaveLength(0);
+        expect(setup.tracker.getState().timer?.state).toBe('running');
+    });
+
     it('works offline with the last policy and syncs the pause once', async () => {
         const folder = tempFolder();
         const server = new FakeSprintSync();
@@ -574,8 +612,8 @@ describe('activity integrity sampling', () => {
         }
 
         expect(setup.server.activityWindows).toHaveLength(1);
-        expect(setup.server.activityWindows[0]).toMatchObject({ resets: 20, meanGapMs: 30000, variationBp: 0 });
-        expect(Object.keys(setup.server.activityWindows[0] as object).sort()).toEqual(['meanGapMs', 'resets', 'variationBp', 'windowEnd', 'windowStart']);
+        expect(setup.server.activityWindows[0]).toMatchObject({ resets: 20, meanGapMs: 30000, variationBp: 0, medianGapMs: 30000 });
+        expect(Object.keys(setup.server.activityWindows[0] as object).sort()).toEqual(['gaps', 'meanGapMs', 'medianGapMs', 'p10GapMs', 'p90GapMs', 'resets', 'variationBp', 'windowEnd', 'windowStart']);
     });
 
     it('sends nothing while the workspace has it off', async () => {
@@ -591,3 +629,195 @@ describe('activity integrity sampling', () => {
     });
 });
 
+
+describe('sleep and wake', () => {
+    async function running(policy: Partial<TimePolicy> = { idle_enabled: true, idle_seconds: 300 }, folder?: string) {
+        const setup = setUp(folder ? { folder } : {});
+        setup.server.policy = { ...setup.server.policy, ...policy };
+        await readyWithProject(setup);
+        await setup.tracker.start();
+
+        return setup;
+    }
+
+    const idlePauses = (setup: ReturnType<typeof setUp>) => setup.server.calls.filter((call) => call.action === 'idle_pause');
+
+    it('pauses from the last activity before sleep when the gap reaches the threshold', async () => {
+        const setup = await running();
+
+        setup.at('13:00:00');
+        setup.tracker.noteSuspend(120);
+        setup.at('13:18:00');
+        await setup.tracker.noteResume();
+
+        expect(idlePauses(setup)).toHaveLength(1);
+        expect(idlePauses(setup)[0]).toMatchObject({ idleSince: '2026-10-12T12:58:00.000Z', occurredAt: '2026-10-12T13:18:00.000Z' });
+        expect(setup.tracker.getState().timer).toMatchObject({ state: 'paused', pause_reason: 'idle', accumulated_seconds: 14280 });
+        expect(LocalStore.inFolder(setup.folder).get().sleep).toBeNull();
+        expect(setup.notifications).toContain('Timer paused');
+    });
+
+    it('keeps the record on disk while the computer sleeps', async () => {
+        const setup = await running();
+
+        setup.at('13:00:00');
+        setup.tracker.noteSuspend(30);
+
+        expect(LocalStore.inFolder(setup.folder).get().sleep).toMatchObject({ session: 'session-1', idleSecondsAtSuspend: 30, idleThresholdSeconds: 300, resumedAt: null });
+    });
+
+    it('does nothing for a sleep shorter than the threshold', async () => {
+        const setup = await running();
+
+        setup.at('13:00:00');
+        setup.tracker.noteSuspend(60);
+        setup.at('13:03:00');
+        await setup.tracker.noteResume();
+
+        expect(idlePauses(setup)).toHaveLength(0);
+        expect(setup.tracker.getState().timer?.state).toBe('running');
+        expect(LocalStore.inFolder(setup.folder).get().sleep).toBeNull();
+    });
+
+    it('does nothing when normal idle detection already paused the timer before sleep', async () => {
+        const setup = await running();
+
+        setup.at('13:05:00');
+        await setup.tracker.checkIdle(300);
+        setup.at('13:06:00');
+        setup.tracker.noteSuspend(360);
+        setup.at('13:40:00');
+        await setup.tracker.noteResume();
+
+        expect(idlePauses(setup)).toHaveLength(1);
+        expect(LocalStore.inFolder(setup.folder).get().sleep).toBeNull();
+    });
+
+    it('does nothing when the timer was stopped elsewhere during sleep', async () => {
+        const setup = await running();
+
+        setup.at('13:00:00');
+        setup.tracker.noteSuspend(120);
+        setup.server.timer = null;
+        setup.at('13:30:00');
+        await setup.tracker.noteResume();
+
+        expect(idlePauses(setup)).toHaveLength(0);
+        expect(LocalStore.inFolder(setup.folder).get().sleep).toBeNull();
+    });
+
+    it('does nothing when the timer was paused and resumed elsewhere during sleep', async () => {
+        const setup = await running();
+
+        setup.at('13:00:00');
+        setup.tracker.noteSuspend(120);
+        setup.server.timer = { ...setup.server.timer!, running_since: '2026-10-12T13:10:00.000Z', accumulated_seconds: 14400 };
+        setup.at('13:30:00');
+        await setup.tracker.noteResume();
+
+        expect(idlePauses(setup)).toHaveLength(0);
+    });
+
+    it('never records a sleep during lunch or with idle detection off', async () => {
+        const lunch = await running({ idle_enabled: true, idle_seconds: 300, lunch_enabled: true, lunch_allowance_seconds: 3600 });
+        lunch.at('12:00:00');
+        await lunch.tracker.startLunch();
+        lunch.tracker.noteSuspend(0);
+        expect(LocalStore.inFolder(lunch.folder).get().sleep).toBeNull();
+        lunch.at('13:00:00');
+        await lunch.tracker.noteResume();
+        expect(idlePauses(lunch)).toHaveLength(0);
+
+        const off = await running({ idle_enabled: false, idle_seconds: null });
+        off.tracker.noteSuspend(0);
+        off.at('13:00:00');
+        await off.tracker.noteResume();
+        expect(LocalStore.inFolder(off.folder).get().sleep).toBeNull();
+        expect(idlePauses(off)).toHaveLength(0);
+    });
+
+    it('sends one idle pause however many wake events arrive', async () => {
+        const setup = await running();
+
+        setup.at('13:00:00');
+        setup.tracker.noteSuspend(0);
+        setup.at('13:20:00');
+        await Promise.all([setup.tracker.noteResume(), setup.tracker.noteResume()]);
+        await setup.tracker.noteResume();
+        await setup.tracker.tick();
+
+        expect(new Set(idlePauses(setup).map((call) => call.key)).size).toBe(1);
+        expect(setup.tracker.getState().timer?.state).toBe('paused');
+    });
+
+    it('waits while offline at wake and reconciles once when back online', async () => {
+        const setup = await running();
+
+        setup.at('13:00:00');
+        setup.tracker.noteSuspend(0);
+        setup.server.online = false;
+        setup.at('13:20:00');
+        await setup.tracker.noteResume();
+
+        expect(idlePauses(setup).filter((call) => call.key)).toHaveLength(0);
+        expect(LocalStore.inFolder(setup.folder).get().sleep?.resumedAt).toBe(Date.parse('2026-10-12T13:20:00.000Z'));
+
+        setup.server.online = true;
+        setup.at('13:21:00');
+        await setup.tracker.tick();
+        await setup.tracker.tick();
+
+        const sent = idlePauses(setup);
+        expect(new Set(sent.map((call) => call.key)).size).toBe(1);
+        expect(sent[0]).toMatchObject({ idleSince: '2026-10-12T13:00:00.000Z', occurredAt: '2026-10-12T13:20:00.000Z' });
+    });
+
+    it('discards a sleep the app never saw end (it quit or crashed while asleep)', async () => {
+        const folder = tempFolder();
+        const first = await running(undefined, folder);
+        first.at('13:00:00');
+        first.tracker.noteSuspend(0);
+
+        const relaunched = setUp({ folder, server: first.server });
+        relaunched.at('14:00:00');
+        await relaunched.tracker.init();
+
+        expect(idlePauses(relaunched)).toHaveLength(0);
+        expect(LocalStore.inFolder(folder).get().sleep).toBeNull();
+        expect(relaunched.tracker.getState().timer?.state).toBe('running');
+    });
+
+    it('finishes a recorded wake after a relaunch, once', async () => {
+        const folder = tempFolder();
+        const first = await running(undefined, folder);
+        first.at('13:00:00');
+        first.tracker.noteSuspend(0);
+        const store = LocalStore.inFolder(folder);
+        store.update({ sleep: { ...store.get().sleep!, resumedAt: Date.parse('2026-10-12T13:25:00.000Z') } });
+
+        const relaunched = setUp({ folder, server: first.server });
+        relaunched.at('13:26:00');
+        await relaunched.tracker.init();
+        await relaunched.tracker.tick();
+
+        const sent = first.server.calls.filter((call) => call.action === 'idle_pause');
+        expect(new Set(sent.map((call) => call.key)).size).toBe(1);
+        expect(sent[0]).toMatchObject({ idleSince: '2026-10-12T13:00:00.000Z', occurredAt: '2026-10-12T13:25:00.000Z' });
+    });
+
+    it('discards a record that belongs to another user or workspace', async () => {
+        const folder = tempFolder();
+        const first = await running(undefined, folder);
+        first.at('13:00:00');
+        first.tracker.noteSuspend(0);
+        const store = LocalStore.inFolder(folder);
+        store.update({ sleep: { ...store.get().sleep!, user: 'someone@else.test', resumedAt: Date.parse('2026-10-12T13:30:00.000Z') } });
+
+        const relaunched = setUp({ folder, server: first.server });
+        relaunched.at('13:31:00');
+        await relaunched.tracker.init();
+
+        expect(first.server.calls.filter((call) => call.action === 'idle_pause')).toHaveLength(0);
+        expect(LocalStore.inFolder(folder).get().sleep).toBeNull();
+    });
+});

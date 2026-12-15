@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\TimeTracking\Support;
 
 use App\Modules\People\Models\Person;
+use App\Modules\TimeTracking\Events\TeamTimerChanged;
 use App\Modules\TimeTracking\Exceptions\TimeTrackingException;
 use App\Modules\TimeTracking\Models\TimeSession;
 use Illuminate\Support\Facades\DB;
@@ -45,5 +46,7 @@ final class TimerOperationLog
             'person_id' => $person->id,
             'created_at' => now(),
         ]);
+
+        TeamTimerChanged::dispatch($person->workspace_id, $person->public_id);
     }
 }

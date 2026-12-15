@@ -12,6 +12,7 @@ use App\Modules\TimeTracking\Actions\RecordActivitySignalAction;
 use App\Modules\TimeTracking\Actions\ResolveTimeReviewAction;
 use App\Modules\TimeTracking\Actions\SaveWorkScheduleAction;
 use App\Modules\TimeTracking\Contracts\TimeTotals;
+use App\Modules\TimeTracking\Data\ActivityWindow;
 use App\Modules\TimeTracking\Data\LeaveType;
 use App\Modules\TimeTracking\Data\ReviewKind;
 use App\Modules\TimeTracking\Data\TimeQuery;
@@ -238,33 +239,59 @@ final class WorkTimeReportingTest extends TestCase
 
     /* ---- Activity integrity --------------------------------------------------- */
 
+    /**
+     * @param  array{0: int, 1: int, 2: int, 3: int, 4: int}  $numbers
+     */
+    private function flagActivity(array $numbers = [20, 20, 30000, 30000, 30000]): ?TimeReview
+    {
+        $from = CarbonImmutable::now()->subMinutes(20);
+        $review = null;
+        foreach ([0, 10] as $offset) {
+            $review = app(RecordActivitySignalAction::class)->handle($this->usman(), new ActivityWindow($from->addMinutes($offset), $from->addMinutes($offset + 10), ...$numbers));
+        }
+
+        return $review;
+    }
+
+    private function timerForActivity(): void
+    {
+        $this->startTimer();
+        $this->travel(20)->minutes();
+    }
+
     public function test_activity_signals_are_ignored_while_integrity_is_off(): void
     {
-        $this->assertNull(app(RecordActivitySignalAction::class)->handle($this->usman(), CarbonImmutable::now()->subMinutes(20), CarbonImmutable::now(), 40, 30000, 50));
+        $this->timerForActivity();
+
+        $this->assertNull($this->flagActivity());
         $this->assertSame(0, TimeReview::query()->count());
     }
 
     /**
-     * @return array<string, array{0: int, 1: int, 2: int, 3: bool}>
+     * @return array<string, array{0: array{0: int, 1: int, 2: int, 3: int, 4: int}, 1: bool}>
      */
     public static function patterns(): array
     {
         return [
-            'jiggler: every 30s, 0.5% variation' => [40, 30000, 50, true],
-            'human typing: bursts' => [400, 1500, 9000, false],
-            'reading: few resets' => [6, 200000, 4000, false],
-            'regular but too few' => [10, 30000, 50, false],
-            'meeting: almost no activity' => [1, 0, 0, false],
-            'repetitive workflow, still human variation' => [60, 20000, 1500, false],
+            'jiggler: every 30s' => [[20, 20, 30000, 30000, 30000], true],
+            'human typing: bursts' => [[400, 399, 800, 1500, 9000], false],
+            'reading: few resets' => [[6, 5, 60000, 200000, 400000], false],
+            'regular but too few' => [[2, 2, 30000, 30000, 30000], false],
+            'meeting: almost no activity' => [[1, 0, 0, 0, 0], false],
+            'repetitive workflow, still human variation' => [[60, 59, 14000, 20000, 27000], false],
         ];
     }
 
+    /**
+     * @param  array{0: int, 1: int, 2: int, 3: int, 4: int}  $numbers
+     */
     #[DataProvider('patterns')]
-    public function test_only_clearly_machine_like_patterns_are_flagged(int $resets, int $gap, int $variation, bool $flagged): void
+    public function test_only_clearly_machine_like_patterns_are_flagged(array $numbers, bool $flagged): void
     {
         $this->policy(['integrity_enabled' => true]);
+        $this->timerForActivity();
 
-        $review = app(RecordActivitySignalAction::class)->handle($this->usman(), CarbonImmutable::now()->subMinutes(20), CarbonImmutable::now(), $resets, $gap, $variation);
+        $review = $this->flagActivity($numbers);
 
         $this->assertSame($flagged, $review !== null);
         $this->assertSame($flagged ? 1 : 0, TimeReview::query()->count(), 'ordinary windows leave nothing behind');
@@ -273,19 +300,19 @@ final class WorkTimeReportingTest extends TestCase
     public function test_a_flag_is_a_review_never_a_verdict_and_is_recorded_once(): void
     {
         $this->policy(['integrity_enabled' => true]);
-        $start = CarbonImmutable::now()->subMinutes(20);
+        $this->timerForActivity();
 
         $this->actingAs($this->member)->postJson(route('desktop.time.activity', $this->workspace), [])->assertUnauthorized();
         foreach ([1, 2] as $attempt) {
-            app(RecordActivitySignalAction::class)->handle($this->usman(), $start, $start->addMinutes(20), 40, 30000, 50);
+            $this->flagActivity();
         }
 
         $review = TimeReview::query()->sole();
         $this->assertSame(ReviewKind::Activity, $review->kind);
-        $this->assertSame('Activity appears unusually repetitive. Review recommended.', $review->summary);
+        $this->assertSame('Activity was unusually repetitive during this period.', $review->summary);
         $this->assertStringNotContainsStringIgnoringCase('cheat', json_encode($review->toArray()));
         $this->assertStringNotContainsStringIgnoringCase('bot', $review->summary);
-        $this->assertSame(['window_start', 'window_end', 'resets', 'mean_gap_seconds', 'variation_percent', 'confidence'], array_keys($review->details), 'only summary numbers, nothing about keys, apps or sites');
+        $this->assertSame(['window_start', 'window_end', 'windows', 'resets', 'mean_gap_seconds', 'confidence'], array_keys($review->details), 'only summary numbers, nothing about keys, apps or sites');
 
         $totals = app(TimeTotals::class);
         $this->assertSame(1, $totals->openActivityReviews($this->workspace->id, [$this->usman()->id], CarbonImmutable::parse('2026-10-01'), CarbonImmutable::parse('2026-10-31')));
@@ -295,11 +322,17 @@ final class WorkTimeReportingTest extends TestCase
 
     public function test_the_thresholds_are_conservative(): void
     {
-        $this->assertNull(ActivityPattern::evaluate(19, 30000, 0));
-        $this->assertNull(ActivityPattern::evaluate(40, 4000, 0), 'fast bursts are human');
-        $this->assertNull(ActivityPattern::evaluate(40, 30000, 301));
-        $this->assertSame('medium', ActivityPattern::evaluate(20, 30000, 300)['confidence']);
-        $this->assertSame('high', ActivityPattern::evaluate(40, 30000, 100)['confidence']);
+        $this->assertFalse(ActivityPattern::isRepetitive(2, 30000, 30000, 30000), 'too few gaps');
+        $this->assertFalse(ActivityPattern::isRepetitive(40, 4000, 4000, 4000), 'faster than 5s is indistinguishable from real input');
+        $this->assertFalse(ActivityPattern::isRepetitive(40, 26000, 30000, 30000), 'more than 12% below the beat');
+        $this->assertFalse(ActivityPattern::isRepetitive(40, 30000, 30000, 33700));
+        $this->assertTrue(ActivityPattern::isRepetitive(40, 26400, 30000, 33600));
+        $this->assertTrue(ActivityPattern::isRepetitive(40, 8000, 10000, 12000), 'two seconds either side is sampling precision');
+        $this->assertSame('low', ActivityPattern::confidence(1, 100));
+        $this->assertSame('low', ActivityPattern::confidence(2, 11));
+        $this->assertSame('medium', ActivityPattern::confidence(2, 12));
+        $this->assertSame('medium', ActivityPattern::confidence(3, 23));
+        $this->assertSame('high', ActivityPattern::confidence(3, 24));
     }
 
     /* ---- Owner view ---------------------------------------------------------- */
@@ -308,7 +341,7 @@ final class WorkTimeReportingTest extends TestCase
     {
         $this->policy(['weekly_target_seconds' => 3600, 'integrity_enabled' => true]);
         $this->shift('2026-10-05 09:00:00', '2026-10-05 11:00:00');
-        app(RecordActivitySignalAction::class)->handle($this->usman(), CarbonImmutable::now()->subMinutes(20), CarbonImmutable::now(), 40, 30000, 50);
+        $this->flagActivity();
 
         $this->actingAs($this->owner)->get(route('workspace.time.index', $this->workspace))
             ->assertInertia(fn (Assert $page) => $page
@@ -330,11 +363,12 @@ final class WorkTimeReportingTest extends TestCase
                 ->where('reviews.0.kind', 'activity')
                 ->where('reviews.0.decisions', ['no_concern', 'follow_up'])
                 ->where('reviews.0.evidence.resets', 40)
-                ->where('reviews.0.evidence.confidence', 'high')
+                ->where('reviews.0.evidence.confidence', 'medium')
+                ->where('reviews.0.evidence.windows', 2)
                 ->has('reviews.0.evidence', 6)
                 ->has('reviews.0.evidence.window_start')
                 ->has('reviews.0.evidence.mean_gap_seconds')
-                ->has('reviews.0.evidence.variation_percent'));
+                ->has('reviews.0.evidence.window_end'));
 
         $this->actingAs($this->member)->get(route('workspace.time.index', $this->workspace))
             ->assertInertia(fn (Assert $page) => $page->where('scope', 'person')->where('team', [])->where('reviews', [])->where('breakdown.week.over_target', 3600));

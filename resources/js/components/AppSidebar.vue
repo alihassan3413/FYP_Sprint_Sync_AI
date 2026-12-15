@@ -4,8 +4,10 @@ import NavUser from '@/components/NavUser.vue';
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
 import { type NavItem, type SharedData } from '@/types';
 import {
+    Activity,
     Archive,
     BarChart3,
+    CalendarCheck,
     Building2,
     FolderKanban,
     LayoutGrid,
@@ -54,9 +56,22 @@ const mainNavItems = computed<NavItem[]>(() => {
 
     if (navigation.value?.time) {
         items.push({
+            title: 'My Day',
+            href: workspaceRoute('workspace.time.plan'),
+            icon: CalendarCheck,
+        });
+        items.push({
             title: 'Time',
             href: workspaceRoute('workspace.time.index'),
             icon: Timer,
+        });
+    }
+
+    if (navigation.value?.teamPulse) {
+        items.push({
+            title: 'Team Pulse',
+            href: workspaceRoute('workspace.team-pulse.index'),
+            icon: Activity,
         });
     }
 

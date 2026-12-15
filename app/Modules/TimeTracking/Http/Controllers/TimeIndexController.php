@@ -40,7 +40,7 @@ final class TimeIndexController
     private const array EVIDENCE = [
         'lunch_excess' => ['lunch_seconds', 'allowance_seconds'],
         'auto_stopped' => ['reason', 'stopped_at'],
-        'activity' => ['window_start', 'window_end', 'resets', 'mean_gap_seconds', 'variation_percent', 'confidence'],
+        'activity' => ['window_start', 'window_end', 'windows', 'resets', 'mean_gap_seconds', 'confidence'],
     ];
 
     public function __invoke(Request $request, Workspace $workspace, TimeAccess $access, TimeTotals $totals, TimePolicies $policies, Schedules $schedules): Response
@@ -62,8 +62,8 @@ final class TimeIndexController
         $today = CarbonImmutable::now($workspace->timezone)->startOfDay();
         $session = $viewing === null ? null : TimeSession::query()->where('active_person_id', $viewing->id)->first();
         $total = fn (CarbonImmutable $from, ?CarbonImmutable $to = null) => $viewing === null ? 0 : $totals->seconds(new TimeQuery($workspace->id, personId: $viewing->id, from: $from, to: $to ?? $today));
-        /* The running timer's workday: yesterday's date at 01:00 during an overnight shift. */
-        $workday = $session === null ? $today : CarbonImmutable::parse($schedules->workdayOf($session), $workspace->timezone);
+        /* The person's current workday: the running timer's, or the scheduled shift's (yesterday's date at 01:00 during an overnight shift). */
+        $workday = $viewing === null ? $today : CarbonImmutable::parse($schedules->currentWorkday($viewing), $workspace->timezone);
         $schedule = $viewing === null ? null : $schedules->for($viewing);
         $overnightShift = $schedule !== null && $schedule->end_time <= $schedule->start_time ? ['start' => $schedule->start_time, 'end' => $schedule->end_time] : null;
         $teamScope = $canView && ! $request->filled('person');

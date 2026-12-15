@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use App\Modules\TimeTracking\Http\Controllers\DailyPlanController;
 use App\Modules\TimeTracking\Http\Controllers\PreviousHoursController;
+use App\Modules\TimeTracking\Http\Controllers\TeamPulseController;
 use App\Modules\TimeTracking\Http\Controllers\TimeEntryController;
 use App\Modules\TimeTracking\Http\Controllers\TimeIndexController;
 use App\Modules\TimeTracking\Http\Controllers\TimerController;
@@ -40,4 +42,19 @@ TenantRoute::prefixed('time', 'workspace.time.', function () {
 
     Route::get('previous-hours', [PreviousHoursController::class, 'create'])->name('previous-hours.create');
     Route::post('previous-hours', [PreviousHoursController::class, 'store'])->name('previous-hours.store');
+});
+
+TenantRoute::prefixed('team-pulse', 'workspace.team-pulse.', function () {
+    Route::get('/', TeamPulseController::class)->name('index');
+});
+
+TenantRoute::prefixed('my-day', 'workspace.time.', function () {
+    Route::get('/', [DailyPlanController::class, 'show'])->name('plan');
+    Route::post('items', [DailyPlanController::class, 'store'])->name('plan.items.store');
+    Route::post('items/{item}/start', [DailyPlanController::class, 'start'])->name('plan.items.start');
+    Route::post('items/{item}/complete', [DailyPlanController::class, 'complete'])->name('plan.items.complete');
+    Route::post('items/{item}/reopen', [DailyPlanController::class, 'reopen'])->name('plan.items.reopen');
+    Route::delete('items/{item}', [DailyPlanController::class, 'destroy'])->name('plan.items.destroy');
+    Route::put('blockers', [DailyPlanController::class, 'blockers'])->name('plan.blockers');
+    Route::post('carry-over', [DailyPlanController::class, 'carryOver'])->name('plan.carry-over');
 });

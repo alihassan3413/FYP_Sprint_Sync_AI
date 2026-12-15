@@ -61,6 +61,8 @@ final class DesktopTokens
             DesktopDevice::query()->whereKey($device->getKey())->update(['last_used_at' => now()]);
         }
 
+        $device->user->recordSeen();
+
         return $device;
     }
 
