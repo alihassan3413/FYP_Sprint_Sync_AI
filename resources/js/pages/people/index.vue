@@ -30,7 +30,46 @@ const props = defineProps<{
     workspaceRoles: WorkspaceRoleOption[];
     departments?: Department[];
     linkableUsers?: LinkableUser[];
+    canOrganize?: boolean;
+    departmentList?: { public_id: string; name: string; people: number }[];
 }>();
+
+const departmentsOpen = ref(false);
+const renaming = ref<string | null>(null);
+const renameForm = useForm({ name: '' });
+const mergeForm = useForm({ into: '' });
+const merging = ref<string | null>(null);
+
+function startRename(department: { public_id: string; name: string }) {
+    renaming.value = department.public_id;
+    merging.value = null;
+    renameForm.name = department.name;
+    renameForm.clearErrors();
+}
+
+function saveRename(publicId: string) {
+    renameForm.put(workspaceRoute('workspace.people.departments.rename', { department: publicId }), {
+        preserveScroll: true,
+        onSuccess: () => (renaming.value = null),
+    });
+}
+
+function startMerge(publicId: string) {
+    merging.value = publicId;
+    renaming.value = null;
+    mergeForm.into = '';
+    mergeForm.clearErrors();
+}
+
+function saveMerge(publicId: string) {
+    mergeForm.post(workspaceRoute('workspace.people.departments.merge', { department: publicId }), {
+        preserveScroll: true,
+        onSuccess: () => (merging.value = null),
+    });
+}
+
+const mergeOptions = (publicId: string) =>
+    (props.departmentList ?? []).filter((department) => department.public_id !== publicId).map((department) => ({ value: department.public_id, label: department.name }));
 
 const { workspaceRoute } = useCurrentWorkspace();
 const notifications = useNotificationStore();
@@ -215,6 +254,9 @@ onMounted(() => {
                                 Import teammates
                             </Link>
                         </Button>
+                        <Button v-if="canOrganize" variant="outline" size="sm" data-testid="manage-departments" @click="departmentsOpen = true">
+                            Departments
+                        </Button>
                         <Button v-if="canManagePeople" size="sm" class="gap-1.5" @click="addTeamMember">
                             <Plus class="size-3.5" />
                             Add team member
@@ -303,6 +345,36 @@ onMounted(() => {
                 </AppEmptyState>
             </div>
         </div>
+        <AppModal v-model:open="departmentsOpen" title="Departments" description="Rename a department, or merge duplicates such as CSR and Customer Service into one." size="lg">
+            <p v-if="!departmentList?.length" class="text-muted-foreground text-sm">No departments yet. Add one from a person's profile or from Team Pulse.</p>
+            <ul v-else class="divide-border/70 divide-y" data-testid="department-list">
+                <li v-for="department in departmentList" :key="department.public_id" class="py-2.5">
+                    <div class="flex items-center justify-between gap-3">
+                        <p class="min-w-0 text-sm">
+                            <span class="font-medium">{{ department.name }}</span>
+                            <span class="text-muted-foreground"> · {{ department.people }} {{ department.people === 1 ? 'person' : 'people' }}</span>
+                        </p>
+                        <div class="flex shrink-0 gap-1">
+                            <Button variant="ghost" size="sm" class="h-7" @click="startRename(department)">Rename</Button>
+                            <Button v-if="departmentList.length > 1" variant="ghost" size="sm" class="h-7" @click="startMerge(department.public_id)">Merge</Button>
+                        </div>
+                    </div>
+                    <form v-if="renaming === department.public_id" class="mt-2 flex flex-col gap-2 sm:flex-row" @submit.prevent="saveRename(department.public_id)">
+                        <Input v-model="renameForm.name" class="h-9 text-base sm:text-sm" maxlength="80" aria-label="New name" />
+                        <Button type="submit" size="sm" class="h-9" :disabled="renameForm.processing">Save</Button>
+                    </form>
+                    <InputError v-if="renaming === department.public_id" :message="renameForm.errors.name" />
+                    <form v-if="merging === department.public_id" class="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center" @submit.prevent="saveMerge(department.public_id)">
+                        <span class="text-sm">Move everyone into</span>
+                        <div class="min-w-0 flex-1">
+                            <AppSelect v-model="mergeForm.into" :options="mergeOptions(department.public_id)" placeholder="Choose a department" class="h-9 w-full" />
+                        </div>
+                        <Button type="submit" size="sm" class="h-9" :disabled="!mergeForm.into || mergeForm.processing">Merge</Button>
+                    </form>
+                    <InputError v-if="merging === department.public_id" :message="mergeForm.errors.into" />
+                </li>
+            </ul>
+        </AppModal>
     </AppLayout>
 
     <PersonFormModal

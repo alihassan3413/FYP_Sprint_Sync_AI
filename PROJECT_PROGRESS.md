@@ -19,6 +19,16 @@ Strict completion: **18 / 35 (51.4%)**. Counting the two Design Mismatches as
 satisfied-by-design (the recommended resolution): **20 / 35 (57.1%)**.
 Weighted (Complete=1, Design Mismatch=1, Partial=0.5): **74.3%**.
 
+Entry #72 made **time tracking production-safe**:
+- **Limits.** A forgotten timer can't record more than the timer limit
+  (default 16h). Timers nobody is near are paused.
+- **Team Pulse.** Totals are clipped to the workday and flagged when they need
+  attention. Pulse can be filtered and grouped by department, with expected
+  finish times.
+- **Cleanup.** A dry-run-first repair command fixes the existing data.
+
+**No FR status changes.**
+
 Entry #71 fixed **five places that showed wrong information**:
 - **Paused status:** a manual pause now shows as Paused, not Offline.
 - **Night-shift workday:** Pulse, My Day and the Time page agree on one
@@ -7185,6 +7195,119 @@ the create-task estimate.
 - `2026_11_24_155905_add_estimate_minutes_to_tasks_table`
 - `2026_12_15_084056_create_daily_plans_tables`
 - `2026_12_15_103744_add_last_seen_at_to_users_table`
+
+### 72. Time tracking safeguards, cleanup and Team Pulse by department
+
+**Production evidence (Next Big Thing, 2026-12-15).**
+- "1197h 47m tracked today".
+- Timers active since Nov 10 and Nov 30, and paused since Nov 17 and Dec 11.
+- 14 entries over 24h, about 903h in total.
+- 170 open lunch reviews and 16 open idle reviews.
+
+**Root causes, confirmed in code.**
+- **No ceiling.** `max_timer_seconds` was NULL and no schedules existed, so
+  `StopAbandonedTimerAction::cutoff()` returned null. The job ran every 5
+  minutes and stopped nothing.
+  - The max rule counted from the last pause or resume.
+  - The cutoff was pushed to the policy's effective date.
+- **No heartbeat.** There was no server-side last activity. Quitting the
+  desktop app left the timer running. The web blocked only Start while idle
+  detection was on.
+- **Pulse added the whole elapsed time of an active session to "today",**
+  with unclipped idle time.
+- **Stop wrote accumulated + running time with no limit.**
+
+**What changed.**
+- **Hard ceiling.**
+  - `PolicySnapshot` reads a NULL max as 16h. Time settings always shows the
+    max (2–24h).
+  - Auto-stop happens at the earliest of shift end + grace (activity after
+    the shift still moves it) and session start + max, never before the
+    timer's last real change.
+  - `StopTimerAction` caps the entry at the max.
+    - An auto-stop creates one `auto_stopped` review holding the real
+      timestamps and the excess.
+    - A manual stop over the max creates an `overlong` review. Counting it
+      adds an adjustment.
+  - Manual entries above the max are refused.
+- **Silent timers.**
+  - New `time_sessions.last_activity_at`, written at most once a minute by
+    timer actions, desktop overview polls, desktop activity signals and a web
+    heartbeat (Time and My Day pages, `time.timer.heartbeat`).
+  - After `silent_timer_seconds` (policy, default 60 minutes) the person gets
+    an in-app "Still working on X?" notification.
+  - 15 minutes later the server idle-pauses the timer from the last activity,
+    recorded as an idle period. The ceiling then stops it.
+  - The Time page lists the protections that apply. The timer payload
+    (web and desktop) carries `attention`: `silent` or `long_running` (over
+    10h).
+- **Clipping and guard.**
+  - Team Pulse counts an active session only from its stretches since the
+    start of the person's workday, capped at the max. The current elapsed
+    time is capped and an over-age session is `stale`.
+  - The drawer timeline and idle and lunch totals are clipped to the workday.
+  - A session older than 24h no longer defines the person's workday.
+  - `EntryTimeTotals` caps any active tracked entry with no active
+    corrections at the max, so legacy data can't inflate totals or invoices.
+    Once corrected, nothing is double-counted.
+  - Flagged people count under Needs review.
+- **Health check** (`time:health-check`, hourly).
+  - One `stale_timer` review per session active for over 24h, and one
+    `overlong_entry` review per uncorrected entry over the max. Both resolve
+    automatically once fixed.
+  - The owner is notified once a day when 50 or more reviews are open.
+- **Repair** (`time:repair-stale-timers {workspace|--all} [--apply]`).
+  - A dry-run report by default.
+  - `--apply` stops stale sessions at the limit (stop reason, audit) and
+    corrects over-long entries with a negative adjustment, idempotency key
+    `repair:{entry}`. Tracked entries are never voided or edited.
+  - A second run reports nothing to do.
+  - Production requires typing the slug, and refuses when non-interactive.
+- **Review tolerances.**
+  - Policy fields `lunch_tolerance_seconds` and `idle_auto_accept_seconds`,
+    off by default.
+  - New reviews within a tolerance are decided by the rule
+    (`decided_by_rule`, audited) and can be reopened, which voids the
+    automatic lunch count.
+  - Existing open reviews change only through Time settings' preview and
+    "Decide N now".
+- **Team Pulse by department.**
+  - A department filter (each department plus "No department") and a
+    "By department" view.
+  - Section headers show people, status counts, blocked, needs review and
+    clipped tracked today. Chips count the department and search scope, so
+    they agree with the rows.
+  - Rows show department, timer work, or a started My Day item labelled
+    "Plan", plus started time, elapsed and expected finish.
+  - Expected finish comes from the server (`finish`):
+    - start + estimate as a workspace-time clock with time left;
+    - "Overdue by" when over;
+    - "N left, not progressing" while paused, idle or on lunch;
+    - "No estimate" otherwise.
+  - The drawer shows and edits department and title.
+  - Owners and admins (new `PersonPolicy::organize`) can bulk-assign from
+    Pulse ("Select people").
+  - The Team page gains a Departments manager. Renaming refuses collisions
+    and points to merge; merging moves the people across. All of it is
+    audited (`person.placed`, `department.renamed`, `department.merged`).
+    New names go through the deduplicating resolver.
+  - Restricted projects stay masked in rows, headers and search.
+
+**Tests** (all passing):
+- `TimerSafeguardsTest` (9)
+- `TimeHealthAndRepairTest` (7)
+- `ReviewTolerancesTest` (6)
+- `PulseDepartmentsTest` (8)
+- `AbandonedTimerTest` updated to the new rules.
+- The Team Pulse, night-shift, My Day and counter suites still pass.
+
+**Migrations** (additive): `2026_12_15_133421_add_timer_safeguards_to_time_tracking`
+- policy `silent_timer_seconds`, `lunch_tolerance_seconds`,
+  `idle_auto_accept_seconds`;
+- session `last_activity_at`, `silence_warned_at`;
+- review `decided_by_rule`.
+
+All are nullable.
 
 ## Next recommended task (updated 2026-08-20, after entry #55)
 

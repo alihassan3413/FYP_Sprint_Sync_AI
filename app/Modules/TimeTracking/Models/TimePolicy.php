@@ -50,6 +50,9 @@ final class TimePolicy extends Model
             'integrity_enabled' => 'boolean',
             'auto_stop_after_shift_seconds' => 'integer',
             'max_timer_seconds' => 'integer',
+            'silent_timer_seconds' => 'integer',
+            'lunch_tolerance_seconds' => 'integer',
+            'idle_auto_accept_seconds' => 'integer',
         ];
     }
 

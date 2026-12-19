@@ -368,7 +368,7 @@ final class TeamPulseTest extends TestCase
         $this->assertSame(['Faheem'], array_column($this->props(['search' => 'fahe'])['people'], 'name'));
         $this->assertSame(['Muhammad Usman Ghani'], array_column($this->props(['search' => 'Flood Quote'])['people'], 'name'));
         $this->assertSame(['Muhammad Usman Ghani'], array_column($this->props(['search' => 'RocketFlood'])['people'], 'name'));
-        $this->assertSame(6, $this->props(['search' => 'fahe'])['summary']['offline'] + $this->props(['search' => 'fahe'])['summary']['working'], 'the summary covers the whole team');
+        $this->assertSame(1, $this->props(['search' => 'fahe'])['summary']['offline'] + $this->props(['search' => 'fahe'])['summary']['working'], 'chip counts follow the search, so they agree with the rows');
         $this->pulse(['status' => 'everyone'])->assertSessionHasErrors('status');
     }
 

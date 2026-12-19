@@ -7,6 +7,7 @@ namespace App\Modules\TimeTracking\Actions;
 use App\Models\User;
 use App\Modules\Audit\Actions\RecordAuditLogAction;
 use App\Modules\Audit\Data\AuditAction;
+use App\Modules\Audit\Data\SystemActor;
 use App\Modules\People\Models\Person;
 use App\Modules\Projects\Models\Project;
 use App\Modules\Tasks\Models\Task;
@@ -32,7 +33,7 @@ final class AddTimeAdjustmentAction
 {
     public function __construct(private readonly RecordAuditLogAction $auditLogger) {}
 
-    public function forEntry(TimeEntry $entry, int $seconds, string $reason, string $idempotencyKey, User $actor): TimeEntry
+    public function forEntry(TimeEntry $entry, int $seconds, string $reason, string $idempotencyKey, User|SystemActor $actor): TimeEntry
     {
         if ($existing = $this->existing($entry->workspace_id, $idempotencyKey)) {
             return $existing;
@@ -88,7 +89,7 @@ final class AddTimeAdjustmentAction
         return $adjustment;
     }
 
-    private function create(Person $person, ?int $projectId, ?int $taskId, string $projectName, ?string $taskTitle, CarbonImmutable $start, CarbonImmutable $end, int $seconds, string $reason, bool $billable, string $key, User $actor, ?int $adjusts, string $timezone): TimeEntry
+    private function create(Person $person, ?int $projectId, ?int $taskId, string $projectName, ?string $taskTitle, CarbonImmutable $start, CarbonImmutable $end, int $seconds, string $reason, bool $billable, string $key, User|SystemActor $actor, ?int $adjusts, string $timezone): TimeEntry
     {
         return TimeEntry::query()->forceCreate([
             'workspace_id' => $person->workspace_id,
@@ -106,7 +107,7 @@ final class AddTimeAdjustmentAction
             'billable' => $billable,
             'note' => $reason,
             'idempotency_key' => $key,
-            'created_by' => $actor->id,
+            'created_by' => $actor instanceof User ? $actor->id : null,
         ]);
     }
 
@@ -115,7 +116,7 @@ final class AddTimeAdjustmentAction
         return TimeEntry::query()->where('workspace_id', $workspaceId)->where('idempotency_key', $key)->first();
     }
 
-    private function audit(TimeEntry $adjustment, User $actor): void
+    private function audit(TimeEntry $adjustment, User|SystemActor $actor): void
     {
         $person = $adjustment->person;
         $sign = $adjustment->duration_seconds < 0 ? '−' : '+';

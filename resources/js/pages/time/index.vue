@@ -70,6 +70,9 @@ const props = defineProps<{
         lunch_allowance_seconds: number | null;
         overtime_mode: string;
         integrity_enabled: boolean;
+        auto_stop_after_shift_seconds: number | null;
+        max_timer_seconds: number;
+        silent_timer_seconds: number;
     };
     breakdown: { today: Breakdown; week: Breakdown } | null;
     idlePeriods: {
@@ -124,6 +127,10 @@ const breadcrumbs: BreadcrumbItem[] = [{ title: 'Time', href: workspaceRoute('wo
 const offset = computed(() => (props.timer ? new Date(props.timer.server_time).getTime() - Date.now() : 0));
 const now = ref(Date.now());
 const tick = setInterval(() => (now.value = Date.now()), 1000);
+useTimerHeartbeat(
+    () => workspaceRoute('workspace.time.timer.heartbeat'),
+    () => props.isSelf && props.timer !== null && props.timer.state !== 'stopped',
+);
 onBeforeUnmount(() => clearInterval(tick));
 
 const elapsed = computed(() => {
@@ -433,6 +440,12 @@ const policyNotice = computed(() => {
     if (props.policy.lunch_enabled && props.policy.lunch_allowance_seconds)
         parts.push(`lunch is paid up to ${formatDuration(props.policy.lunch_allowance_seconds)} a day`);
     if (props.policy.integrity_enabled) parts.push('activity integrity checks are on (unusually repetitive activity is flagged for review)');
+    parts.push(`a timer stops after ${Math.round(props.policy.max_timer_seconds / 3600)} hours`);
+    parts.push(
+        `a timer with neither SprintSync nor SprintSync Desktop open for ${Math.round(props.policy.silent_timer_seconds / 60)} minutes asks "Still working?" and then pauses`,
+    );
+    if (props.policy.auto_stop_after_shift_seconds)
+        parts.push(`a timer stops ${Math.round(props.policy.auto_stop_after_shift_seconds / 3600)}h after a scheduled shift ends`);
 
     return parts.length ? `This workspace: ${parts.join('; ')}. SprintSync never records screenshots, keystrokes, websites or applications.` : null;
 });
@@ -870,6 +883,17 @@ const workdayContext = computed(() => {
                                         {{ formatClock(elapsed) }}
                                     </p>
                                 </div>
+                                <p
+                                    v-if="isSelf && timer.attention"
+                                    class="mt-4 rounded-xl bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-300"
+                                    data-testid="timer-attention"
+                                >
+                                    <template v-if="timer.attention === 'silent'">Still working on {{ timer.task?.title ?? timer.project.name }}? This timer pauses soon unless SprintSync stays open.</template>
+                                    <template v-else
+                                        >This timer has been running unusually long (since {{ formatTimeOfDay(timer.started_at, timezone) }}). Stop it if you've finished;
+                                        it stops by itself after {{ Math.round(policy.max_timer_seconds / 3600) }} hours.</template
+                                    >
+                                </p>
                                 <p
                                     v-if="timer.state === 'paused' && timer.pause_reason === 'idle'"
                                     class="mt-4 rounded-xl bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-300"

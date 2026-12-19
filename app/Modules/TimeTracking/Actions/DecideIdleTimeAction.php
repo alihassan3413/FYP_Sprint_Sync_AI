@@ -38,6 +38,7 @@ final class DecideIdleTimeAction
         private readonly ResumeTimerAction $resume,
         private readonly RecordAuditLogAction $auditLogger,
         private readonly Schedules $schedules,
+        private readonly ApplyReviewTolerancesAction $tolerances,
     ) {}
 
     public function keep(Person $person, TimeIdlePeriod $period, string $reason, User $actor): TimeIdlePeriod
@@ -84,7 +85,7 @@ final class DecideIdleTimeAction
 
             TimeIdlePeriod::query()->whereKey($period->getKey())->update(['kept_entry_id' => $entry->id]);
 
-            TimeReview::query()->forceCreate([
+            $review = TimeReview::query()->forceCreate([
                 'workspace_id' => $person->workspace_id,
                 'person_id' => $person->id,
                 'kind' => ReviewKind::IdleKept,
@@ -105,6 +106,8 @@ final class DecideIdleTimeAction
                 $entry,
                 ['person' => $person->name, 'seconds' => $seconds, 'reason' => $reason],
             );
+
+            $this->tolerances->decideNew($review);
         });
 
         return $period->refresh();

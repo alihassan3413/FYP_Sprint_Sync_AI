@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\TimeTracking\Http\Controllers;
 
+use App\Modules\People\Models\Person;
 use App\Modules\TimeTracking\Http\Requests\TeamPulseRequest;
 use App\Modules\TimeTracking\Models\TimeEntry;
 use App\Modules\TimeTracking\Services\TeamPulse;
@@ -21,11 +22,14 @@ final class TeamPulseController
         abort_unless($user->can('viewTeam', [TimeEntry::class, $workspace]), 403);
 
         $filters = $request->filters();
-        $team = $pulse->team($workspace, $user, $filters['status'], $filters['search']);
+        $team = $pulse->team($workspace, $user, $filters['status'], $filters['search'], $filters['department']);
 
         return Inertia::render('time/pulse', [
             'summary' => $team['summary'],
             'people' => $team['people'],
+            'groups' => $team['groups'],
+            'departments' => $team['departments'],
+            'canOrganize' => $user->can('organize', [Person::class, $workspace]),
             'filters' => $filters,
             'selected' => fn () => $request->filled('person')
                 ? $pulse->person($workspace, $user, $access->person($workspace, $request->string('person')->toString()) ?? abort(404))

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Modules\TimeTracking\Actions\GuardSilentTimerAction;
 use App\Modules\TimeTracking\Actions\StopAbandonedTimerAction;
 use App\Modules\TimeTracking\Models\TimeSession;
 use Illuminate\Console\Command;
@@ -13,24 +14,34 @@ final class StopAbandonedTimersCommand extends Command
 {
     protected $signature = 'time:stop-abandoned-timers';
 
-    protected $description = 'Stop timers left running past the shift end or the longest allowed run set in each workspace\'s time policy';
+    protected $description = 'Warn about and pause timers nobody is near, and stop timers past the shift end or the longest allowed run';
 
-    public function handle(StopAbandonedTimerAction $action): int
+    public function handle(StopAbandonedTimerAction $stop, GuardSilentTimerAction $silent): int
     {
         $stopped = 0;
+        $paused = 0;
+        $warned = 0;
 
         TimeSession::query()
             ->whereNotNull('active_person_id')
-            ->with('person.workspace')
-            ->chunkById(200, function (Collection $sessions) use ($action, &$stopped) {
+            ->with('person.workspace', 'person.user', 'workspace')
+            ->chunkById(200, function (Collection $sessions) use ($stop, $silent, &$stopped, &$paused, &$warned) {
                 foreach ($sessions as $session) {
-                    if ($action->handle($session) !== null) {
+                    if ($stop->handle($session) !== null) {
                         $stopped++;
+
+                        continue;
                     }
+
+                    match ($silent->handle($session)) {
+                        'warned' => $warned++,
+                        'paused' => $paused++,
+                        default => null,
+                    };
                 }
             });
 
-        $this->info("Stopped {$stopped} abandoned ".($stopped === 1 ? 'timer' : 'timers').'.');
+        $this->info("Stopped {$stopped}, paused {$paused} and warned about {$warned} ".($stopped + $paused + $warned === 1 ? 'timer' : 'timers').'.');
 
         return self::SUCCESS;
     }

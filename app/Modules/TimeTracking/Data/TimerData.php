@@ -18,6 +18,8 @@ use Spatie\TypeScriptTransformer\Attributes\TypeScript;
 #[TypeScript]
 final class TimerData extends Data
 {
+    public const int LONG_RUNNING_SECONDS = 36000;
+
     public function __construct(
         public string $public_id,
         #[LiteralTypeScriptType("'running' | 'paused' | 'lunch' | 'stopped'")]
@@ -40,6 +42,8 @@ final class TimerData extends Data
         public string $server_time,
         public ?string $entry_public_id,
         public string $timezone = 'UTC',
+        #[LiteralTypeScriptType("'silent' | 'long_running' | null")]
+        public ?string $attention = null,
     ) {}
 
     public static function fromSession(TimeSession $session, CarbonInterface $now): self
@@ -63,6 +67,12 @@ final class TimerData extends Data
             server_time: $now->toIso8601String(),
             entry_public_id: $session->relationLoaded('entry') ? $session->entry?->public_id : null,
             timezone: $session->timezone,
+            attention: match (true) {
+                ! $session->state->isActive() => null,
+                $session->silence_warned_at !== null => 'silent',
+                $session->started_at->diffInSeconds($now) >= self::LONG_RUNNING_SECONDS => 'long_running',
+                default => null,
+            },
         );
     }
 }

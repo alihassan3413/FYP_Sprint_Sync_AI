@@ -14,6 +14,7 @@ use App\Modules\TimeTracking\Data\TimeEntrySource;
 use App\Modules\TimeTracking\Exceptions\TimeTrackingException;
 use App\Modules\TimeTracking\Models\TimeEntry;
 use App\Modules\TimeTracking\Support\TimePeriod;
+use App\Modules\TimeTracking\Support\TimePolicies;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\UniqueConstraintViolationException;
 use LogicException;
@@ -25,7 +26,10 @@ use LogicException;
  */
 final class AddManualTimeAction
 {
-    public function __construct(private readonly RecordAuditLogAction $auditLogger) {}
+    public function __construct(
+        private readonly RecordAuditLogAction $auditLogger,
+        private readonly TimePolicies $policies,
+    ) {}
 
     public function handle(Person $person, Project $project, ?Task $task, CarbonImmutable $workDate, int $seconds, bool $billable, ?string $note, string $idempotencyKey, User $actor): TimeEntry
     {
@@ -39,6 +43,12 @@ final class AddManualTimeAction
 
         if ($seconds < 1 || $seconds > TimePeriod::MAX_DAY_SECONDS) {
             throw TimeTrackingException::invalid('Enter between 0.01 and 24 hours for one day.');
+        }
+
+        $cap = $this->policies->at($person->workspace_id)->maxTimerSeconds;
+
+        if ($seconds > $cap) {
+            throw TimeTrackingException::invalid('One entry can be at most '.intdiv($cap, 3600).' hours, the longest a timer may run. Split longer work across days or ask the owner to add an adjustment.');
         }
 
         TimePeriod::assertHistorical($workDate, $workDate, CarbonImmutable::now($person->workspace->timezone)->startOfDay());

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { usePoll } from '@inertiajs/vue3';
 import { useEcho } from '@laravel/echo-vue';
-import { CheckCircle2, ChevronRight, Circle, CircleDot, Flag, ListChecks, Lock, OctagonAlert, SearchX, Users2 } from 'lucide-vue-next';
+import { AlertTriangle, CheckCircle2, ChevronRight, Circle, CircleDot, Flag, ListChecks, Lock, OctagonAlert, SearchX, Users2 } from 'lucide-vue-next';
 
 import type { AppSelectOption } from '@/components/ui/AppSelect.vue';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -32,6 +32,23 @@ type Current = {
     started_at: string;
     state_changed_at: string;
     elapsed_seconds: number;
+    stale: boolean;
+};
+
+type Department = { public_id: string; name: string };
+
+type PlanWork = { title: string | null; project: string | null; is_task: boolean; started_at: string | null; estimate_seconds: number | null };
+
+type Group = {
+    key: string;
+    name: string;
+    people: number;
+    counts: Record<Status, number>;
+    blocked: number;
+    needs_review: number;
+    tracked_seconds: number;
+    live: number;
+    members: string[];
 };
 
 type Estimate = { estimate_seconds: number | null; actual_seconds: number };
@@ -47,6 +64,10 @@ type Row = {
     tasks_today: number;
     estimate: Estimate | null;
     open_reviews: number;
+    attention: boolean;
+    department: Department | null;
+    plan_item: PlanWork | null;
+    finish: { estimate_seconds: number | null; remaining_seconds: number | null; ends_at: string | null; progressing: boolean } | null;
     plan: { total: number; done: number; in_progress: number; blocked: boolean } | null;
 };
 
@@ -56,6 +77,8 @@ type Selected = {
     public_id: string;
     name: string;
     title: string | null;
+    department: Department | null;
+    attention: boolean;
     status: Status;
     current: Current | null;
     estimate: Estimate | null;
@@ -82,7 +105,10 @@ type Selected = {
 const props = defineProps<{
     summary: { working: number; idle: number; lunch: number; paused: number; offline: number; tracked_seconds: number; completed_today: number; needs_review: number; checked_in: number; blocked: number };
     people: Row[];
-    filters: { status: Filter; search: string | null };
+    filters: { status: Filter; search: string | null; department: string | null; view: 'list' | 'departments' };
+    groups: Group[];
+    departments: (Department & { people: number })[];
+    canOrganize: boolean;
     selected: Selected | null;
     channel: string;
     serverTime: string;
@@ -93,11 +119,16 @@ const props = defineProps<{
 const { workspaceRoute } = useCurrentWorkspace();
 const breadcrumbs: BreadcrumbItem[] = [{ title: 'Team Pulse', href: workspaceRoute('workspace.team-pulse.index') }];
 
-const LIVE_PROPS = ['people', 'summary', 'selected', 'serverTime'];
-const LIST_PROPS = ['people', 'summary', 'filters', 'serverTime'];
+const LIVE_PROPS = ['people', 'summary', 'groups', 'selected', 'serverTime'];
+const LIST_PROPS = ['people', 'summary', 'groups', 'filters', 'serverTime'];
 const RESTRICTED = 'Restricted project';
 
-const state = reactive({ status: props.filters.status as string, search: props.filters.search ?? '' });
+const state = reactive({
+    status: props.filters.status as string,
+    search: props.filters.search ?? '',
+    department: props.filters.department ?? 'all',
+    view: props.filters.view as string,
+});
 const openPerson = ref<string | null>(props.selected?.public_id ?? null);
 const listLoading = ref(false);
 
@@ -105,6 +136,8 @@ function query(person: string | null = openPerson.value): Record<string, string>
     const params: Record<string, string> = {};
     if (state.status !== 'all') params.status = state.status;
     if (state.search.trim()) params.search = state.search.trim();
+    if (state.department !== 'all') params.department = state.department;
+    if (state.view !== 'list') params.view = state.view;
     if (person) params.person = person;
     return params;
 }
@@ -122,9 +155,69 @@ function load(only: string[], person: string | null = openPerson.value) {
 }
 
 watch(
-    () => state.status,
+    () => [state.status, state.department, state.view],
     () => load(LIST_PROPS),
 );
+
+const departmentOptions = computed<AppSelectOption<string>[]>(() => [
+    { value: 'all', label: 'All departments' },
+    ...props.departments.map((department) => ({ value: department.public_id, label: department.name, meta: String(department.people) })),
+    { value: 'none', label: 'No department' },
+]);
+const viewOptions = [
+    { value: 'list', label: 'List' },
+    { value: 'departments', label: 'By department' },
+];
+
+const sections = computed(() =>
+    state.view === 'departments'
+        ? props.groups.map((group) => ({ group, rows: sortedPeople.value.filter((row) => group.members.includes(row.public_id)) }))
+        : [{ group: null as Group | null, rows: sortedPeople.value }],
+);
+
+const selecting = ref(false);
+const picked = ref<string[]>([]);
+function togglePick(id: string) {
+    picked.value = picked.value.includes(id) ? picked.value.filter((value) => value !== id) : [...picked.value, id];
+}
+const placeOptions = computed<AppSelectOption<string>[]>(() => [
+    { value: '', label: 'No department' },
+    ...props.departments.map((department) => ({ value: department.public_id, label: department.name })),
+    { value: '__new__', label: 'New department…' },
+]);
+const placeForm = useForm({ department: '', new_department: '', title: '', set_title: false });
+function submitPlacement(people: string[], onDone?: () => void) {
+    placeForm
+        .transform((data) => ({
+            people,
+            set_department: true,
+            department: data.department === '__new__' ? null : data.department || null,
+            new_department: data.department === '__new__' ? data.new_department : null,
+            set_title: data.set_title,
+            title: data.title || null,
+        }))
+        .post(workspaceRoute('workspace.people.placement'), {
+            preserveScroll: true,
+            onSuccess: () => {
+                placeForm.reset();
+                onDone?.();
+                router.reload({ only: [...LIVE_PROPS, 'departments'] });
+            },
+        });
+}
+function assignPicked() {
+    submitPlacement(picked.value, () => {
+        picked.value = [];
+        selecting.value = false;
+    });
+}
+const editingPlacement = ref(false);
+function startPlacementEdit() {
+    placeForm.department = props.selected?.department?.public_id ?? '';
+    placeForm.title = props.selected?.title ?? '';
+    placeForm.set_title = true;
+    editingPlacement.value = true;
+}
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 watch(
     () => state.search,
@@ -199,7 +292,7 @@ onBeforeUnmount(() => {
 const sinceLoad = computed(() => Math.max(0, Math.floor((now.value - receivedAt.value) / 1000)));
 
 function elapsed(current: Current): number {
-    return current.elapsed_seconds + (current.state === 'running' ? sinceLoad.value : 0);
+    return current.elapsed_seconds + (current.state === 'running' && !current.stale ? sinceLoad.value : 0);
 }
 
 function since(iso: string): number {
@@ -230,6 +323,7 @@ function context(status: Status, current: Current | null): string | null {
     if (!current) return null;
     const project = current.task && current.project !== RESTRICTED ? current.project : null;
     const parts: string[] = [];
+    if (current.stale) parts.push(`Timer active since ${new Date(current.started_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}, needs attention`);
     if (status === 'idle') parts.push(`Idle ${shortDuration(since(current.state_changed_at))}`);
     if (status === 'lunch') parts.push(`Lunch ${shortDuration(since(current.state_changed_at))}`);
     if (status === 'paused') parts.push(`Paused ${shortDuration(since(current.state_changed_at))}`);
@@ -249,6 +343,29 @@ function progress(estimate: Estimate, actual: number): string {
 }
 
 const time = (iso: string) => formatTimeOfDay(iso, props.timezone);
+
+function workLabel(row: Row): { text: string; plan: boolean } {
+    if (!row.current?.task && row.plan_item) return { text: row.plan_item.title ?? RESTRICTED, plan: true };
+    return { text: headline(row.current), plan: false };
+}
+
+function finish(row: Row): { primary: string; secondary: string | null; tone: 'normal' | 'over' | 'muted' } {
+    if (row.finish) {
+        if (row.finish.estimate_seconds === null || row.finish.remaining_seconds === null)
+            return { primary: 'No estimate', secondary: 'Set one on the task', tone: 'muted' };
+        const left = row.finish.remaining_seconds - (row.finish.progressing ? sinceLoad.value : 0);
+        if (left < 0) return { primary: `Overdue by ${shortDuration(-left)}`, secondary: `${shortDuration(row.finish.estimate_seconds)} estimate`, tone: 'over' };
+        if (!row.finish.progressing) return { primary: `${shortDuration(left)} left`, secondary: `${STATUS[row.status].label}, not progressing`, tone: 'muted' };
+        return { primary: `Ends ~${time(row.finish.ends_at ?? new Date(now.value + left * 1000).toISOString())}`, secondary: `${shortDuration(left)} left`, tone: 'normal' };
+    }
+    if (!row.current?.task && row.plan_item) {
+        return row.plan_item.estimate_seconds
+            ? { primary: `Plan · ${shortDuration(row.plan_item.estimate_seconds)} est.`, secondary: 'No timer on it', tone: 'muted' }
+            : { primary: 'Planned', secondary: 'No estimate', tone: 'muted' };
+    }
+    if (row.current) return { primary: 'No task', secondary: null, tone: 'muted' };
+    return { primary: '—', secondary: null, tone: 'muted' };
+}
 
 function range(item: TimelineItem): string {
     const start = time(item.started_at);
@@ -375,10 +492,28 @@ const selectedTracked = computed(() =>
                         <span class="sr-only">Search people, tasks or projects</span>
                         <AppSearchInput v-model="state.search" placeholder="Search people, tasks or projects…" shortcut="" />
                     </label>
-                    <div class="w-full sm:w-48" data-testid="pulse-status">
+                    <div class="w-full sm:w-44" data-testid="pulse-status">
                         <label for="pulse-status-filter" class="sr-only">Filter by status</label>
                         <AppSelect id="pulse-status-filter" v-model="state.status" :options="statusOptions" :searchable="false" class="h-9 w-full" />
                     </div>
+                    <div class="w-full sm:w-52" data-testid="pulse-department">
+                        <label for="pulse-department-filter" class="sr-only">Filter by department</label>
+                        <AppSelect id="pulse-department-filter" v-model="state.department" :options="departmentOptions" class="h-9 w-full" />
+                    </div>
+                    <AppSegmentedControl v-model="state.view" :options="viewOptions" :show-counts="false" class="self-start sm:self-auto" />
+                    <Button
+                        v-if="canOrganize"
+                        variant="ghost"
+                        size="sm"
+                        class="sm:ml-auto"
+                        :aria-pressed="selecting"
+                        @click="
+                            selecting = !selecting;
+                            picked = [];
+                        "
+                    >
+                        {{ selecting ? 'Done selecting' : 'Select people' }}
+                    </Button>
                 </div>
 
                 <div class="flex flex-wrap items-center gap-1.5" data-testid="pulse-summary">
@@ -402,6 +537,27 @@ const selectedTracked = computed(() =>
                         <span class="hidden sm:inline">{{ timezoneLabel }}</span>
                     </p>
                 </div>
+            </div>
+
+            <div
+                v-if="selecting && picked.length"
+                class="bg-card flex flex-col gap-2 rounded-xl border px-4 py-3 text-sm sm:flex-row sm:items-center"
+                data-testid="pulse-bulk"
+            >
+                <span class="font-medium">{{ picked.length }} selected</span>
+                <div class="w-full sm:w-56">
+                    <label for="bulk-department" class="sr-only">Department</label>
+                    <AppSelect id="bulk-department" v-model="placeForm.department" :options="placeOptions" class="h-9 w-full" placeholder="Department" />
+                </div>
+                <Input
+                    v-if="placeForm.department === '__new__'"
+                    v-model="placeForm.new_department"
+                    class="h-9 text-base sm:w-48 sm:text-sm"
+                    placeholder="New department name"
+                    aria-label="New department name"
+                />
+                <Button size="sm" :disabled="placeForm.processing" @click="assignPicked">Assign department</Button>
+                <InputError :message="placeForm.errors.new_department ?? placeForm.errors.department" />
             </div>
 
             <section
@@ -434,11 +590,39 @@ const selectedTracked = computed(() =>
                         <span>Working on</span>
                         <span class="text-right">Current</span>
                         <span class="text-right">Today</span>
-                        <span class="text-right">Estimate</span>
+                        <span class="text-right">Finish</span>
                         <span />
                     </div>
+                    <template v-for="section in sections" :key="section.group?.key ?? 'all'">
+                    <div
+                        v-if="section.group"
+                        class="bg-muted/40 flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-2 text-xs"
+                        :data-testid="`pulse-group-${section.group.key}`"
+                    >
+                        <span class="text-foreground text-sm font-semibold">{{ section.group.name }}</span>
+                        <span class="text-muted-foreground tabular-nums">{{ section.group.people }} {{ section.group.people === 1 ? 'person' : 'people' }}</span>
+                        <span v-for="status in (['working', 'idle', 'lunch', 'paused', 'offline'] as Status[])" :key="status" class="inline-flex items-center gap-1 tabular-nums">
+                            <span class="size-1.5 rounded-full" :class="STATUS[status].dot" aria-hidden="true" />
+                            {{ STATUS[status].label }} {{ section.group.counts[status] }}
+                        </span>
+                        <span v-if="section.group.blocked" class="text-amber-700 dark:text-amber-300">Blocked {{ section.group.blocked }}</span>
+                        <span v-if="section.group.needs_review" class="text-amber-700 dark:text-amber-300">Needs review {{ section.group.needs_review }}</span>
+                        <span class="text-muted-foreground ml-auto tabular-nums">
+                            <span class="text-foreground font-semibold">{{ shortDuration(section.group.tracked_seconds + section.group.live * sinceLoad) }}</span> today
+                        </span>
+                    </div>
                     <ul class="divide-border/70 divide-y" role="list">
-                        <li v-for="row in sortedPeople" :key="row.public_id">
+                        <li v-for="row in section.rows" :key="row.public_id" class="flex items-stretch">
+                            <label v-if="selecting" class="flex items-center pl-4" :for="`pick-${row.public_id}`">
+                                <span class="sr-only">Select {{ row.name }}</span>
+                                <input
+                                    :id="`pick-${row.public_id}`"
+                                    type="checkbox"
+                                    class="accent-foreground size-4"
+                                    :checked="picked.includes(row.public_id)"
+                                    @change="togglePick(row.public_id)"
+                                />
+                            </label>
                             <button
                                 type="button"
                                 class="group focus-visible:ring-ring/50 relative grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-4 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset motion-reduce:transition-none lg:grid-cols-[minmax(11rem,14rem)_minmax(0,1fr)_7rem_7rem_9rem_1rem] lg:gap-4"
@@ -473,6 +657,8 @@ const selectedTracked = computed(() =>
                                                 <span class="relative size-1.5 rounded-full" :class="STATUS[row.status].dot" />
                                             </span>
                                             {{ STATUS[row.status].label }}
+                                            <span v-if="row.department" class="text-muted-foreground truncate">· {{ row.department.name }}</span>
+                                            <AlertTriangle v-if="row.attention" class="size-3 text-amber-600 dark:text-amber-400" aria-label="Needs attention" />
                                             <span
                                                 v-if="row.open_reviews"
                                                 class="text-muted-foreground inline-flex items-center gap-0.5"
@@ -505,9 +691,18 @@ const selectedTracked = computed(() =>
                                 <span class="min-w-0 max-lg:col-start-2">
                                     <span class="flex min-w-0 items-center gap-1.5 text-sm" :class="row.current ? 'lg:font-medium' : 'text-muted-foreground'">
                                         <Lock v-if="row.current?.project === RESTRICTED" class="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
-                                        <span class="truncate" :class="row.current?.project === RESTRICTED && 'text-muted-foreground'">{{ headline(row.current) }}</span>
+                                        <span class="truncate" :class="row.current?.project === RESTRICTED && 'text-muted-foreground'">{{ workLabel(row).text }}</span>
+                                        <span v-if="workLabel(row).plan" class="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-px text-[11px] font-normal">Plan</span>
                                     </span>
-                                    <span v-if="context(row.status, row.current)" class="text-muted-foreground block truncate text-xs">
+                                    <span v-if="workLabel(row).plan" class="text-muted-foreground block truncate text-xs">
+                                        From My Day<template v-if="row.plan_item?.project"> · {{ row.plan_item.project }}</template
+                                        ><template v-if="row.plan_item?.started_at"> · started {{ time(row.plan_item.started_at) }}</template>
+                                    </span>
+                                    <span
+                                        v-else-if="context(row.status, row.current)"
+                                        class="block truncate text-xs"
+                                        :class="row.current?.stale ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground'"
+                                    >
                                         {{ context(row.status, row.current) }}
                                     </span>
                                 </span>
@@ -530,17 +725,14 @@ const selectedTracked = computed(() =>
                                     </span>
                                 </span>
 
-                                <span class="hidden text-right lg:block">
-                                    <template v-if="row.estimate?.estimate_seconds">
-                                        <span class="block text-sm tabular-nums">
-                                            {{ shortDuration(liveActual(row.estimate, row.current)) }}
-                                            <span class="text-muted-foreground">/ {{ shortDuration(row.estimate.estimate_seconds) }}</span>
-                                        </span>
-                                        <span class="text-muted-foreground block text-xs tabular-nums">
-                                            {{ variance(row.estimate, liveActual(row.estimate, row.current)) }}
-                                        </span>
-                                    </template>
-                                    <span v-else class="text-muted-foreground/60 text-sm">—</span>
+                                <span class="hidden text-right lg:block" :data-testid="`pulse-finish-${row.public_id}`">
+                                    <span
+                                        class="block text-sm tabular-nums"
+                                        :class="{ 'text-amber-700 dark:text-amber-300': finish(row).tone === 'over', 'text-muted-foreground': finish(row).tone === 'muted' }"
+                                    >
+                                        {{ finish(row).primary }}
+                                    </span>
+                                    <span v-if="finish(row).secondary" class="text-muted-foreground block text-xs tabular-nums">{{ finish(row).secondary }}</span>
                                 </span>
 
                                 <ChevronRight
@@ -550,6 +742,7 @@ const selectedTracked = computed(() =>
                             </button>
                         </li>
                     </ul>
+                    </template>
                 </template>
             </section>
         </div>
@@ -584,8 +777,52 @@ const selectedTracked = computed(() =>
                             </div>
                         </SheetHeader>
 
+                        <section class="px-5 pb-4" data-testid="pulse-placement" aria-label="Department">
+                            <div v-if="!editingPlacement" class="flex items-center justify-between gap-3 text-sm">
+                                <p>
+                                    <span class="text-muted-foreground">Department </span>
+                                    <span :class="!selected.department && 'text-muted-foreground'">{{ selected.department?.name ?? 'No department' }}</span>
+                                </p>
+                                <Button v-if="canOrganize" variant="ghost" size="sm" class="h-7" @click="startPlacementEdit">Edit</Button>
+                            </div>
+                            <form
+                                v-else
+                                class="grid gap-2"
+                                @submit.prevent="
+                                    submitPlacement([selected.public_id], () => {
+                                        editingPlacement = false;
+                                    })
+                                "
+                            >
+                                <label for="drawer-department" class="text-muted-foreground text-xs">Department</label>
+                                <AppSelect id="drawer-department" v-model="placeForm.department" :options="placeOptions" class="h-9 w-full" />
+                                <Input
+                                    v-if="placeForm.department === '__new__'"
+                                    v-model="placeForm.new_department"
+                                    class="h-9 text-base sm:text-sm"
+                                    placeholder="New department name"
+                                    aria-label="New department name"
+                                />
+                                <label for="drawer-title" class="text-muted-foreground text-xs">Title</label>
+                                <Input id="drawer-title" v-model="placeForm.title" class="h-9 text-base sm:text-sm" maxlength="120" />
+                                <InputError :message="placeForm.errors.new_department ?? placeForm.errors.department ?? placeForm.errors.title" />
+                                <div class="flex justify-end gap-2">
+                                    <Button type="button" variant="ghost" size="sm" @click="editingPlacement = false">Cancel</Button>
+                                    <Button type="submit" size="sm" :disabled="placeForm.processing">Save</Button>
+                                </div>
+                            </form>
+                        </section>
+
                         <section class="space-y-3 px-5 pb-5" data-testid="pulse-now" aria-labelledby="pulse-now-heading">
                             <h3 id="pulse-now-heading" class="text-muted-foreground text-[11px] font-medium tracking-[0.08em] uppercase">Now</h3>
+                            <p
+                                v-if="selected.attention"
+                                class="flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-100"
+                                data-testid="pulse-attention"
+                            >
+                                <AlertTriangle class="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                                Time here was capped at the timer limit and is waiting for review. Totals never count more than the limit.
+                            </p>
                             <div v-if="selected.current">
                                 <p class="flex items-start gap-1.5 text-[15px] leading-snug font-semibold">
                                     <Lock v-if="selected.current.project === RESTRICTED" class="text-muted-foreground mt-0.5 size-4 shrink-0" aria-hidden="true" />

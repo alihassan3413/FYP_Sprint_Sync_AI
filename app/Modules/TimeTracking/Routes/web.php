@@ -24,10 +24,13 @@ TenantRoute::prefixed('time', 'workspace.time.', function () {
     Route::post('timer/lunch-start', [TimerController::class, 'lunchStart'])->name('timer.lunch-start');
     Route::post('timer/lunch-end', [TimerController::class, 'lunchEnd'])->name('timer.lunch-end');
     Route::post('timer/idle-pause', [TimerController::class, 'idlePause'])->name('timer.idle-pause');
+    Route::post('timer/heartbeat', [TimerController::class, 'heartbeat'])->middleware('throttle:10,1')->name('timer.heartbeat');
 
     Route::post('idle/{idlePeriod}/keep', [TimeReviewController::class, 'keepIdle'])->name('idle.keep');
     Route::post('idle/{idlePeriod}/drop', [TimeReviewController::class, 'dropIdle'])->name('idle.drop');
     Route::post('reviews/{review}/resolve', [TimeReviewController::class, 'resolve'])->name('reviews.resolve');
+    Route::post('reviews/{review}/reopen', [TimeReviewController::class, 'reopen'])->name('reviews.reopen');
+    Route::post('reviews/apply-tolerances', [TimeReviewController::class, 'applyTolerances'])->name('reviews.apply-tolerances');
 
     Route::get('settings', [TimeSettingsController::class, 'edit'])->name('settings.edit');
     Route::put('settings/policy', [TimeSettingsController::class, 'updatePolicy'])->name('settings.policy');

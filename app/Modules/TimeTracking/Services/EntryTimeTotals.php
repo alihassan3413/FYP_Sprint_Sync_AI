@@ -31,7 +31,7 @@ final class EntryTimeTotals implements TimeTotals
      * plus excess the owner chose to count), so a 74-minute lunch with a
      * 60-minute allowance adds 60 minutes until the owner decides.
      */
-    private const SECONDS_SQL = "SUM(CASE WHEN source = 'lunch' THEN COALESCE(paid_seconds, 0) ELSE duration_seconds END)";
+    private const SECONDS_SQL = "SUM(CASE WHEN source = 'lunch' THEN COALESCE(paid_seconds, 0) WHEN source = 'tracked' AND duration_seconds > %d AND NOT EXISTS (SELECT 1 FROM time_entries AS corrections WHERE corrections.adjusts_entry_id = time_entries.id AND corrections.voided_at IS NULL) THEN %d ELSE duration_seconds END)";
 
     /** Without a schedule, paid leave credits Monday to Friday. */
     private const DEFAULT_WORK_DAYS = [1, 2, 3, 4, 5];
@@ -41,9 +41,21 @@ final class EntryTimeTotals implements TimeTotals
         private readonly TimePolicies $policies,
     ) {}
 
+    public function capSeconds(int $workspaceId): int
+    {
+        return $this->policies->at($workspaceId)->maxTimerSeconds;
+    }
+
+    private function secondsSql(int $workspaceId): string
+    {
+        $cap = $this->capSeconds($workspaceId);
+
+        return sprintf(self::SECONDS_SQL, $cap, $cap);
+    }
+
     public function seconds(TimeQuery $query): int
     {
-        return (int) $this->filtered($query)->toBase()->selectRaw(self::SECONDS_SQL.' as total')->value('total');
+        return (int) $this->filtered($query)->toBase()->selectRaw($this->secondsSql($query->workspaceId).' as total')->value('total');
     }
 
     public function grouped(TimeQuery $query, array $by): array
@@ -54,7 +66,7 @@ final class EntryTimeTotals implements TimeTotals
 
         return $this->filtered($query)
             ->select($by)
-            ->selectRaw(self::SECONDS_SQL.' as seconds')
+            ->selectRaw($this->secondsSql($query->workspaceId).' as seconds')
             ->groupBy($by)
             ->orderBy($by[0])
             ->toBase()

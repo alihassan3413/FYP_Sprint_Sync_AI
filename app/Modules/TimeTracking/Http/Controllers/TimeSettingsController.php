@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\TimeTracking\Http\Controllers;
 
 use App\Modules\People\Models\Person;
+use App\Modules\TimeTracking\Actions\ApplyReviewTolerancesAction;
 use App\Modules\TimeTracking\Actions\ManageTimeOffAction;
 use App\Modules\TimeTracking\Actions\SaveTimePolicyAction;
 use App\Modules\TimeTracking\Actions\SaveWorkScheduleAction;
@@ -34,7 +35,7 @@ use Inertia\Response;
  */
 final class TimeSettingsController
 {
-    public function edit(Request $request, Workspace $workspace, TimePolicies $policies): Response
+    public function edit(Request $request, Workspace $workspace, TimePolicies $policies, ApplyReviewTolerancesAction $tolerances): Response
     {
         abort_unless($request->user()->can('configure', [TimeEntry::class, $workspace]), 403);
 
@@ -54,10 +55,13 @@ final class TimeSettingsController
                 'weekly_target_hours' => $policy->weeklyTargetSeconds === null ? '' : rtrim(rtrim(sprintf('%d.%02d', intdiv($policy->weeklyTargetSeconds, 3600), intdiv($policy->weeklyTargetSeconds % 3600, 36)), '0'), '.'),
                 'shift_stop_enabled' => $policy->autoStopAfterShiftSeconds !== null,
                 'shift_stop_hours' => $policy->autoStopAfterShiftSeconds === null ? 2 : intdiv($policy->autoStopAfterShiftSeconds, 3600),
-                'max_timer_enabled' => $policy->maxTimerSeconds !== null,
-                'max_timer_hours' => $policy->maxTimerSeconds === null ? 12 : intdiv($policy->maxTimerSeconds, 3600),
+                'max_timer_hours' => intdiv($policy->maxTimerSeconds, 3600),
+                'silent_timer_minutes' => intdiv($policy->silentTimerSeconds, 60),
+                'lunch_tolerance_minutes' => intdiv($policy->lunchToleranceSeconds, 60),
+                'idle_auto_accept_minutes' => intdiv($policy->idleAutoAcceptSeconds, 60),
                 'effective_from' => $policy->effectiveFrom?->toIso8601String(),
             ],
+            'tolerancePreview' => $tolerances->preview($workspace),
             'history' => TimePolicy::query()->where('workspace_id', $workspace->id)->with('creator:id,name')->orderByDesc('effective_from')->orderByDesc('id')->limit(6)->get()
                 ->map(fn (TimePolicy $version) => ['effective_from' => $version->effective_from->toIso8601String(), 'by' => $version->creator?->name])->values(),
             'workspaceSchedule' => $schedule(null),

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Modules\People\Http\Controllers\DepartmentController;
 use App\Modules\People\Http\Controllers\PersonController;
 use App\Modules\People\Http\Controllers\TeamImportController;
 use App\Support\Routing\TenantRoute;
@@ -13,6 +14,10 @@ use Illuminate\Support\Facades\Route;
 TenantRoute::prefixed('team', 'workspace.people.', function () {
     Route::get('/', [PersonController::class, 'index'])->name('index');
     Route::post('/', [PersonController::class, 'store'])->name('store');
+
+    Route::post('placement', [DepartmentController::class, 'place'])->name('placement');
+    Route::put('departments/{department}', [DepartmentController::class, 'rename'])->name('departments.rename');
+    Route::post('departments/{department}/merge', [DepartmentController::class, 'merge'])->name('departments.merge');
 
     Route::get('import', [TeamImportController::class, 'create'])->name('imports.create');
     Route::get('import/template', [TeamImportController::class, 'template'])->name('imports.template');

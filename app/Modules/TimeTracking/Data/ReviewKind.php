@@ -22,6 +22,9 @@ enum ReviewKind: string
     case IdleKept = 'idle_kept';
     case Activity = 'activity';
     case AutoStopped = 'auto_stopped';
+    case Overlong = 'overlong';
+    case StaleTimer = 'stale_timer';
+    case OverlongEntry = 'overlong_entry';
 
     /** The decisions the owner can make for this kind. */
     public function decisions(): array
@@ -31,6 +34,8 @@ enum ReviewKind: string
             self::IdleKept => ['accepted', 'rejected'],
             self::Activity => ['no_concern', 'follow_up'],
             self::AutoStopped => ['no_concern', 'follow_up'],
+            self::Overlong => ['counted', 'not_counted'],
+            self::StaleTimer, self::OverlongEntry => ['no_concern', 'follow_up'],
         };
     }
 }

@@ -21,6 +21,7 @@ use App\Modules\TimeTracking\Models\TimeSession;
 use App\Modules\TimeTracking\Support\ActiveTimer;
 use App\Modules\TimeTracking\Support\LunchBreaks;
 use App\Modules\TimeTracking\Support\Schedules;
+use App\Modules\TimeTracking\Support\TimePolicies;
 use App\Modules\TimeTracking\Support\TimerOperationLog;
 use App\Modules\TimeTracking\Support\TimerStretches;
 use Carbon\CarbonImmutable;
@@ -57,6 +58,7 @@ final class StopTimerAction
         private readonly RecordAuditLogAction $auditLogger,
         private readonly LunchBreaks $lunches,
         private readonly Schedules $schedules,
+        private readonly TimePolicies $policies,
     ) {}
 
     public function handle(Person $person, string $operationKey, User|SystemActor $actor, ?string $sessionPublicId = null, ?CarbonImmutable $occurredAt = null, ?TimerStopReason $reason = null): TimeSession
@@ -83,6 +85,8 @@ final class StopTimerAction
                 $now = ActiveTimer::moment($session, $occurredAt);
                 $stretch = $session->runningSeconds($now);
                 $seconds = $session->accumulated_seconds + $stretch;
+                $cap = $this->policies->at($session->workspace_id, $now)->maxTimerSeconds;
+                $recorded = min($seconds, $cap);
                 $longest = max($session->longest_segment_seconds, $stretch);
 
                 $stopped = TimeSession::query()
@@ -127,8 +131,8 @@ final class StopTimerAction
                     'time_session_id' => $session->id,
                     'started_at' => $session->started_at,
                     'ended_at' => $now,
-                    'duration_seconds' => $seconds,
-                    'longest_segment_seconds' => $longest,
+                    'duration_seconds' => $recorded,
+                    'longest_segment_seconds' => min($longest, $cap),
                     'outside_schedule_seconds' => $schedule === null ? null : $this->schedules->outsideSeconds($schedule, TimerStretches::for($session)),
                     'period_start' => $workDate,
                     'period_end' => $workDate,
@@ -146,9 +150,38 @@ final class StopTimerAction
                         'severity' => 'info',
                         'work_date' => $workDate,
                         'subject_key' => "auto_stop:{$session->id}",
-                        'seconds' => $seconds,
-                        'summary' => "{$reason->label()} at {$now->setTimezone($session->timezone)->format('M j, g:i A T')} ({$this->hours($seconds)} recorded). Correct the hours if needed.",
-                        'details' => ['reason' => $reason->value, 'stopped_at' => $now->toIso8601String(), 'entry' => $entry->public_id],
+                        'seconds' => $recorded,
+                        'summary' => "{$reason->label()} at {$now->setTimezone($session->timezone)->format('M j, g:i A T')} ({$this->hours($recorded)} recorded). Correct the hours if needed.",
+                        'details' => [
+                            'reason' => $reason->value,
+                            'started_at' => CarbonImmutable::instance($session->started_at)->toIso8601String(),
+                            'last_change_at' => CarbonImmutable::instance($session->state_changed_at ?? $session->started_at)->toIso8601String(),
+                            'stopped_at' => $now->toIso8601String(),
+                            'detected_at' => now()->toIso8601String(),
+                            'tracked_seconds' => $seconds,
+                            'recorded_seconds' => $recorded,
+                            'excess_seconds' => $seconds - $recorded,
+                            'entry' => $entry->public_id,
+                        ],
+                    ]);
+                } elseif ($seconds > $recorded) {
+                    TimeReview::query()->forceCreate([
+                        'workspace_id' => $session->workspace_id,
+                        'person_id' => $session->person_id,
+                        'kind' => ReviewKind::Overlong,
+                        'severity' => 'review',
+                        'work_date' => $workDate,
+                        'subject_key' => "overlong:{$session->id}",
+                        'seconds' => $seconds - $recorded,
+                        'summary' => "Timer ran {$this->hours($seconds)}, longer than the {$this->hours($cap)} limit. {$this->hours($recorded)} was recorded; decide whether the other {$this->hours($seconds - $recorded)} counts.",
+                        'details' => [
+                            'started_at' => CarbonImmutable::instance($session->started_at)->toIso8601String(),
+                            'stopped_at' => $now->toIso8601String(),
+                            'tracked_seconds' => $seconds,
+                            'recorded_seconds' => $recorded,
+                            'cap_seconds' => $cap,
+                            'entry' => $entry->public_id,
+                        ],
                     ]);
                 }
 

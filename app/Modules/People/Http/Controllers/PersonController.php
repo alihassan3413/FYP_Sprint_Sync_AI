@@ -46,6 +46,11 @@ final class PersonController
             'members' => $directory->handle($workspace, $user, $canViewProfiles),
             'canViewProfiles' => $canViewProfiles,
             'canManagePeople' => $canManagePeople,
+            'canOrganize' => $user->can('organize', [Person::class, $workspace]),
+            'departmentList' => $user->can('organize', [Person::class, $workspace])
+                ? $workspace->departments()->withCount(['people' => fn ($query) => $query->whereNull('removed_at')])->orderBy('name')->get()
+                    ->map(fn ($department) => ['public_id' => $department->public_id, 'name' => $department->name, 'people' => (int) $department->people_count])->values()
+                : [],
             ...$this->accessOptions($request, $workspace),
             ...($canManagePeople ? $this->formOptions($workspace) : []),
         ]);

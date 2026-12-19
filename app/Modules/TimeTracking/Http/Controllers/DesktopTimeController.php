@@ -11,6 +11,7 @@ use App\Modules\TimeTracking\Models\TimeEntry;
 use App\Modules\TimeTracking\Models\TimeSession;
 use App\Modules\TimeTracking\Support\TimeAccess;
 use App\Modules\TimeTracking\Support\TimePolicies;
+use App\Modules\TimeTracking\Support\TimerHeartbeat;
 use App\Modules\Workspace\Models\Workspace;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
@@ -30,6 +31,10 @@ final class DesktopTimeController
 
         $person = $access->personFor($user, $workspace);
         $today = CarbonImmutable::now($workspace->timezone)->startOfDay();
+        if ($person !== null) {
+            TimerHeartbeat::record($person->id);
+        }
+
         $session = $person === null ? null : TimeSession::query()->where('active_person_id', $person->id)->first();
 
         return response()->json([

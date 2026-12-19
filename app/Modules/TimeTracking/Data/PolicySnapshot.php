@@ -13,6 +13,10 @@ use Carbon\CarbonInterface;
  */
 final readonly class PolicySnapshot
 {
+    public const int DEFAULT_MAX_TIMER_SECONDS = 57600;
+
+    public const int DEFAULT_SILENT_TIMER_SECONDS = 3600;
+
     public function __construct(
         public ?string $version = null,
         public ?CarbonInterface $effectiveFrom = null,
@@ -24,7 +28,10 @@ final readonly class PolicySnapshot
         public OvertimeMode $overtimeMode = OvertimeMode::TrackOnly,
         public bool $integrityEnabled = false,
         public ?int $autoStopAfterShiftSeconds = null,
-        public ?int $maxTimerSeconds = null,
+        public int $maxTimerSeconds = self::DEFAULT_MAX_TIMER_SECONDS,
+        public int $silentTimerSeconds = self::DEFAULT_SILENT_TIMER_SECONDS,
+        public int $lunchToleranceSeconds = 0,
+        public int $idleAutoAcceptSeconds = 0,
     ) {}
 
     public static function fromModel(?TimePolicy $policy): self
@@ -44,14 +51,17 @@ final readonly class PolicySnapshot
             overtimeMode: $policy->overtime_mode,
             integrityEnabled: $policy->integrity_enabled,
             autoStopAfterShiftSeconds: $policy->auto_stop_after_shift_seconds,
-            maxTimerSeconds: $policy->max_timer_seconds,
+            maxTimerSeconds: $policy->max_timer_seconds ?? self::DEFAULT_MAX_TIMER_SECONDS,
+            silentTimerSeconds: $policy->silent_timer_seconds ?? self::DEFAULT_SILENT_TIMER_SECONDS,
+            lunchToleranceSeconds: (int) $policy->lunch_tolerance_seconds,
+            idleAutoAcceptSeconds: (int) $policy->idle_auto_accept_seconds,
         );
     }
 
     /**
      * For clients (the time page, SprintSync Desktop): what applies, nothing more.
      *
-     * @return array{version: string|null, idle_enabled: bool, idle_seconds: int|null, weekly_target_seconds: int|null, lunch_enabled: bool, lunch_allowance_seconds: int|null, overtime_mode: string, integrity_enabled: bool, auto_stop_after_shift_seconds: int|null, max_timer_seconds: int|null}
+     * @return array{version: string|null, idle_enabled: bool, idle_seconds: int|null, weekly_target_seconds: int|null, lunch_enabled: bool, lunch_allowance_seconds: int|null, overtime_mode: string, integrity_enabled: bool, auto_stop_after_shift_seconds: int|null, max_timer_seconds: int, silent_timer_seconds: int, lunch_tolerance_seconds: int, idle_auto_accept_seconds: int}
      */
     public function toArray(): array
     {
@@ -66,6 +76,9 @@ final readonly class PolicySnapshot
             'integrity_enabled' => $this->integrityEnabled,
             'auto_stop_after_shift_seconds' => $this->autoStopAfterShiftSeconds,
             'max_timer_seconds' => $this->maxTimerSeconds,
+            'silent_timer_seconds' => $this->silentTimerSeconds,
+            'lunch_tolerance_seconds' => $this->lunchToleranceSeconds,
+            'idle_auto_accept_seconds' => $this->idleAutoAcceptSeconds,
         ];
     }
 }

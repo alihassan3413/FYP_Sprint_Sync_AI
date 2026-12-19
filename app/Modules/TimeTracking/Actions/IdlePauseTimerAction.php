@@ -101,4 +101,47 @@ final class IdlePauseTimerAction
             return $this->operations->replay($person, $operationKey, 'idle_pause') ?? throw $exception;
         }
     }
+
+    public function fromServer(TimeSession $session, CarbonImmutable $since, CarbonImmutable $detected, int $thresholdSeconds): bool
+    {
+        return DB::transaction(function () use ($session, $since, $detected, $thresholdSeconds) {
+            $session->refresh();
+
+            if ($session->state !== TimerState::Running || $session->segment_started_at === null) {
+                return false;
+            }
+
+            $since = $since->max(CarbonImmutable::instance($session->segment_started_at));
+            $stretch = $session->runningSeconds($since);
+
+            $paused = TimeSession::query()
+                ->whereKey($session->getKey())
+                ->where('state', TimerState::Running->value)
+                ->update([
+                    'state' => TimerState::Paused->value,
+                    'pause_reason' => 'idle',
+                    'accumulated_seconds' => $session->accumulated_seconds + $stretch,
+                    'longest_segment_seconds' => max($session->longest_segment_seconds, $stretch),
+                    'segment_started_at' => null,
+                    'state_changed_at' => $since,
+                    'updated_at' => now(),
+                ]);
+
+            if ($paused !== 1) {
+                return false;
+            }
+
+            TimerStretches::record($session, $session->segment_started_at, $since);
+            TimeIdlePeriod::query()->forceCreate([
+                'workspace_id' => $session->workspace_id,
+                'person_id' => $session->person_id,
+                'time_session_id' => $session->id,
+                'started_at' => $since,
+                'detected_at' => $detected,
+                'threshold_seconds' => $thresholdSeconds,
+            ]);
+
+            return true;
+        });
+    }
 }

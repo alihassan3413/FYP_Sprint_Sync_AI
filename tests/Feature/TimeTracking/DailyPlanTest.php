@@ -252,7 +252,11 @@ final class DailyPlanTest extends TestCase
         $props = $this->pulse(['person' => $this->usman()->public_id]);
         $row = collect($props['people'])->firstWhere('name', 'Muhammad Usman Ghani');
 
-        $this->assertSame(['total' => 2, 'done' => 1, 'in_progress' => 1, 'blocked' => true], $row['plan']);
+        $this->assertSame(['total' => 2, 'done' => 1, 'in_progress' => 1, 'blocked' => true, 'current_item' => [
+            'title' => 'Flood Quote Workflow', 'project' => 'RocketFlood CSR', 'is_task' => true,
+            'started_at' => CarbonImmutable::parse('2026-10-12 09:10:00')->toIso8601String(), 'estimate_seconds' => null,
+        ]], $row['plan']);
+        $this->assertNull($row['plan_item'], 'the timer has a task, so the plan item is not shown as current work');
         $this->assertSame(1, $props['summary']['checked_in']);
         $this->assertSame(1, $props['summary']['blocked']);
         $this->assertSame('Waiting on carrier API keys', $props['selected']['plan']['blockers']);

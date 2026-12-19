@@ -21,10 +21,12 @@ use App\Modules\TimeTracking\Models\TimeEntry;
 use App\Modules\TimeTracking\Models\TimeSession;
 use App\Modules\TimeTracking\Support\TimeAccess;
 use App\Modules\TimeTracking\Support\TimePolicies;
+use App\Modules\TimeTracking\Support\TimerHeartbeat;
 use App\Modules\Workspace\Models\Workspace;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 
 /**
  * The signed-in person's own timer. JSON for API clients (SprintSync
@@ -99,6 +101,18 @@ final class TimerController
     public function idlePause(IdlePauseRequest $request, Workspace $workspace, IdlePauseTimerAction $action): JsonResponse|RedirectResponse
     {
         return $this->respond($request, $action->handle($this->me($request, $workspace), $request->key('operation_key'), (string) $request->validated('session'), $request->idleSince(), $request->detectedAt()), 'Timer paused after inactivity.');
+    }
+
+    public function heartbeat(Request $request, Workspace $workspace): Response
+    {
+        abort_unless($request->user()->can('track', [TimeEntry::class, $workspace]), 403);
+        $person = $this->access->personFor($request->user(), $workspace);
+
+        if ($person !== null) {
+            TimerHeartbeat::record($person->id);
+        }
+
+        return response()->noContent();
     }
 
     private function me(Request $request, Workspace $workspace): Person

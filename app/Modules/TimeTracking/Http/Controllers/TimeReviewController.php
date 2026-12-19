@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Modules\TimeTracking\Http\Controllers;
 
 use App\Modules\People\Models\Person;
+use App\Modules\TimeTracking\Actions\ApplyReviewTolerancesAction;
 use App\Modules\TimeTracking\Actions\DecideIdleTimeAction;
 use App\Modules\TimeTracking\Actions\RecordActivitySignalAction;
 use App\Modules\TimeTracking\Actions\ResolveTimeReviewAction;
@@ -14,6 +15,7 @@ use App\Modules\TimeTracking\Models\TimeEntry;
 use App\Modules\TimeTracking\Models\TimeIdlePeriod;
 use App\Modules\TimeTracking\Models\TimeReview;
 use App\Modules\TimeTracking\Support\TimeAccess;
+use App\Modules\TimeTracking\Support\TimerHeartbeat;
 use App\Modules\Workspace\Models\Workspace;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -58,9 +60,27 @@ final class TimeReviewController
         return back()->with('success', 'Decision saved.');
     }
 
+    public function reopen(Request $request, Workspace $workspace, string $review, ApplyReviewTolerancesAction $action): RedirectResponse
+    {
+        abort_unless($request->user()->can('approveTeam', [TimeEntry::class, $workspace]), 403);
+        $action->reopen(TimeReview::query()->where('workspace_id', $workspace->id)->where('public_id', $review)->firstOrFail(), $request->user());
+
+        return back()->with('success', 'Reopened. Decide it again on the Time page.');
+    }
+
+    public function applyTolerances(Request $request, Workspace $workspace, ApplyReviewTolerancesAction $action): RedirectResponse
+    {
+        abort_unless($request->user()->can('configure', [TimeEntry::class, $workspace]), 403);
+        $decided = $action->applyToOpen($workspace, $request->user());
+
+        return back()->with('success', $decided === 0 ? 'No open reviews fall within the tolerances.' : "Decided {$decided} open ".($decided === 1 ? 'review' : 'reviews').' by the tolerances.');
+    }
+
     public function activity(ActivitySignalRequest $request, Workspace $workspace, RecordActivitySignalAction $action): JsonResponse
     {
-        $action->handle($this->me($request, $workspace), $request->window());
+        $person = $this->me($request, $workspace);
+        TimerHeartbeat::record($person->id);
+        $action->handle($person, $request->window());
 
         /* The result isn't returned: the app doesn't need to know, and nothing changes for the person. */
         return response()->json(['received' => true]);

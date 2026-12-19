@@ -113,6 +113,11 @@ const dayLabel = computed(() => {
 });
 
 const openHistory = ref<string | null>(null);
+
+useTimerHeartbeat(
+    () => workspaceRoute('workspace.time.timer.heartbeat'),
+    () => true,
+);
 </script>
 
 <template>

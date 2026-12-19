@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Modules\TimeTracking\Support;
 
+use App\Modules\TimeTracking\Actions\ApplyReviewTolerancesAction;
 use App\Modules\TimeTracking\Data\ReviewKind;
 use App\Modules\TimeTracking\Data\TimeEntrySource;
 use App\Modules\TimeTracking\Models\TimeEntry;
@@ -29,6 +30,7 @@ final class LunchBreaks
     public function __construct(
         private readonly TimePolicies $policies,
         private readonly Schedules $schedules,
+        private readonly ApplyReviewTolerancesAction $tolerances,
     ) {}
 
     public function close(TimeSession $session, CarbonImmutable $at): ?TimeEntry
@@ -74,7 +76,7 @@ final class LunchBreaks
         ]);
 
         if ($excess > 0) {
-            TimeReview::query()->forceCreate([
+            $review = TimeReview::query()->forceCreate([
                 'workspace_id' => $session->workspace_id,
                 'person_id' => $session->person_id,
                 'kind' => ReviewKind::LunchExcess,
@@ -85,6 +87,7 @@ final class LunchBreaks
                 'summary' => 'Lunch ran '.Durations::short($excess).' past the paid allowance.',
                 'details' => ['lunch_seconds' => $seconds, 'paid_seconds' => $paid, 'allowance_seconds' => $allowance, 'entry' => $entry->public_id],
             ]);
+            $this->tolerances->decideNew($review);
         }
 
         return $entry;

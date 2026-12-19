@@ -60,6 +60,8 @@ final class TimeSession extends Model
             'lunch_started_at' => 'datetime',
             'stopped_at' => 'datetime',
             'state_changed_at' => 'datetime',
+            'last_activity_at' => 'datetime',
+            'silence_warned_at' => 'datetime',
             'accumulated_seconds' => 'integer',
             'longest_segment_seconds' => 'integer',
             'billable' => 'boolean',
@@ -97,6 +99,11 @@ final class TimeSession extends Model
     public function elapsedSeconds(CarbonInterface $now): int
     {
         return $this->accumulated_seconds + $this->runningSeconds($now);
+    }
+
+    public function lastSignalAt(): CarbonInterface
+    {
+        return collect([$this->started_at, $this->state_changed_at, $this->last_activity_at])->filter()->max();
     }
 
     public function runningSeconds(CarbonInterface $now): int

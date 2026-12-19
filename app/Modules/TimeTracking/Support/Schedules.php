@@ -61,7 +61,7 @@ final class Schedules
     {
         $session = TimeSession::query()->where('active_person_id', $person->id)->first();
 
-        return $session === null ? $this->workday($person, now(), $person->workspace->timezone) : $this->workdayOf($session);
+        return $session === null || self::outlived($session) ? $this->workday($person, now(), $person->workspace->timezone) : $this->workdayOf($session);
     }
 
     /**
@@ -77,9 +77,15 @@ final class Schedules
      */
     public function currentWorkdayUsing(Collection $versions, int $personId, ?TimeSession $session, string $timezone): string
     {
+        $session = $session !== null && self::outlived($session) ? null : $session;
         $at = $session === null ? now() : $session->started_at;
 
         return $this->workdayFor($this->pick($versions, $personId, $at), $at, $session === null ? $timezone : $session->timezone);
+    }
+
+    public static function outlived(TimeSession $session): bool
+    {
+        return $session->started_at->lessThan(now()->subDay());
     }
 
     /**

@@ -47,6 +47,7 @@ final class TimerOperationLog
             'created_at' => now(),
         ]);
 
+        TimerHeartbeat::record($person->id, force: true);
         TeamTimerChanged::dispatch($person->workspace_id, $person->public_id);
     }
 }

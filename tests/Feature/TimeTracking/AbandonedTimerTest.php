@@ -313,25 +313,23 @@ final class AbandonedTimerTest extends TestCase
         $this->at('2026-10-05 20:30');
         $this->sweep();
 
-        $this->assertSame('2026-10-05 20:00', $this->local($this->timerRun()->stopped_at));
+        $this->assertSame('2026-10-05 17:00', $this->local($this->timerRun()->stopped_at), 'the ceiling counts from when the timer started');
         $this->assertSame(3 * 3600, TimeEntry::query()->sole()->duration_seconds);
     }
 
-    public function test_turning_the_safeguard_on_never_stops_a_timer_in_the_past(): void
+    public function test_a_forgotten_timer_is_stopped_at_the_default_ceiling_without_any_policy_or_schedule(): void
     {
-        $this->schedule([1, 2, 3, 4, 5], '09:00', '17:00');
-
         $this->at('2026-10-05 09:00');
         $this->startTimer()->assertOk();
 
         $this->at('2026-10-07 10:00');
         $this->sweep();
-        $this->assertSame(TimerState::Running, $this->timerRun()->state, 'off by default');
 
-        $this->safeguard(afterShiftHours: 2);
-        $this->sweep();
-
-        $this->assertSame('2026-10-07 10:00', $this->local($this->timerRun()->stopped_at), 'stopped when the rule began, not on Monday evening');
+        $session = $this->timerRun();
+        $this->assertSame(TimerState::Stopped, $session->state);
+        $this->assertSame('2026-10-06 01:00', $this->local($session->stopped_at), 'started plus the default 16 hours');
+        $this->assertSame(16 * 3600, TimeEntry::query()->sole()->duration_seconds);
+        $this->assertSame(1, TimeReview::query()->count());
     }
 
     public function test_the_cutoff_follows_the_schedule_timezone_not_the_project_timezone(): void
@@ -390,7 +388,6 @@ final class AbandonedTimerTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page
                 ->where('policy.shift_stop_enabled', true)
                 ->where('policy.shift_stop_hours', 3)
-                ->where('policy.max_timer_enabled', true)
                 ->where('policy.max_timer_hours', 16)
                 ->where('policy.auto_stop_after_shift_seconds', 3 * 3600)
                 ->where('policy.max_timer_seconds', 16 * 3600));

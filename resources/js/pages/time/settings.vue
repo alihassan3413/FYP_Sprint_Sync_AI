@@ -33,11 +33,14 @@ const props = defineProps<{
         integrity_enabled: boolean;
         shift_stop_enabled: boolean;
         shift_stop_hours: number;
-        max_timer_enabled: boolean;
         max_timer_hours: number;
+        silent_timer_minutes: number;
+        lunch_tolerance_minutes: number;
+        idle_auto_accept_minutes: number;
         effective_from: string | null;
     };
     history: { effective_from: string; by: string | null }[];
+    tolerancePreview: { lunch: number; idle: number };
     workspaceSchedule: Schedule;
     people: { public_id: string; name: string; schedule: Schedule }[];
     holidays: { public_id: string; date: string; name: string; credit_seconds: number; people: string[] }[];
@@ -83,6 +86,24 @@ const idleOptions = computed<AppSelectOption<number>[]>(() =>
 );
 const shiftStopOptions = computed(() => hourOptions([1, 2, 3, 4, 6, 8, 12], policyForm.shift_stop_hours));
 const maxTimerOptions = computed(() => hourOptions([8, 10, 12, 16, 24], policyForm.max_timer_hours));
+const silentOptions = computed(() =>
+    [...new Set([30, 60, 90, 120, 240, policyForm.silent_timer_minutes])]
+        .sort((a, b) => a - b)
+        .map((minutes) => ({ value: minutes, label: minutes < 120 ? `${minutes} minutes` : `${minutes / 60} hours` })),
+);
+const toleranceOptions = (current: number) =>
+    [...new Set([0, 5, 10, 15, 30, current])].sort((a, b) => a - b).map((minutes) => ({ value: minutes, label: minutes === 0 ? 'Off' : `Up to ${minutes} minutes` }));
+const lunchToleranceOptions = computed(() => toleranceOptions(policyForm.lunch_tolerance_minutes));
+const idleToleranceOptions = computed(() => toleranceOptions(policyForm.idle_auto_accept_minutes));
+const toleranceReviews = computed(() => props.tolerancePreview.lunch + props.tolerancePreview.idle);
+const applyingTolerances = ref(false);
+function applyTolerances() {
+    router.post(workspaceRoute('workspace.time.reviews.apply-tolerances'), {}, {
+        preserveScroll: true,
+        onStart: () => (applyingTolerances.value = true),
+        onFinish: () => (applyingTolerances.value = false),
+    });
+}
 
 const SECTIONS = [
     { id: 'rules', label: 'Tracking rules' },
@@ -108,8 +129,10 @@ const policyForm = useForm({
     integrity_enabled: props.policy.integrity_enabled,
     shift_stop_enabled: props.policy.shift_stop_enabled,
     shift_stop_hours: props.policy.shift_stop_hours,
-    max_timer_enabled: props.policy.max_timer_enabled,
     max_timer_hours: props.policy.max_timer_hours,
+    silent_timer_minutes: props.policy.silent_timer_minutes,
+    lunch_tolerance_minutes: props.policy.lunch_tolerance_minutes,
+    idle_auto_accept_minutes: props.policy.idle_auto_accept_minutes,
 });
 
 const rulesOn = computed(
@@ -119,7 +142,7 @@ const rulesOn = computed(
             policyForm.lunch_enabled,
             policyForm.integrity_enabled,
             policyForm.shift_stop_enabled,
-            policyForm.max_timer_enabled,
+            true,
         ].filter(Boolean).length,
 );
 
@@ -542,35 +565,98 @@ const formatWhen = (iso: string) => new Date(iso).toLocaleString(undefined, { mo
                                         <InputError :message="policyForm.errors.shift_stop_hours" />
                                     </div>
                                     <div class="grid gap-2">
-                                        <div class="flex items-center justify-between gap-4">
-                                            <label for="max-timer-enabled" class="text-sm">When left untouched for too long</label>
-                                            <AppSwitch id="max-timer-enabled" v-model="policyForm.max_timer_enabled" label="Longest timer" />
-                                        </div>
-                                        <div v-if="policyForm.max_timer_enabled" class="flex flex-wrap items-center gap-2 text-sm">
-                                            Stop after
+                                        <p class="text-sm">Longest a timer may run</p>
+                                        <div class="flex flex-wrap items-center gap-2 text-sm">
+                                            Stop
                                             <AppSelect
                                                 v-model="policyForm.max_timer_hours"
                                                 :options="maxTimerOptions"
                                                 size="sm"
                                                 class="w-32"
-                                                aria-label="Hours without a pause, resume or stop"
+                                                aria-label="Hours after the timer started"
                                                 :invalid="!!policyForm.errors.max_timer_hours"
                                                 data-testid="max-timer-hours"
                                             />
-                                            without a pause, resume or stop
+                                            after the timer started. Always on, so no timer can record more than this.
                                         </div>
                                         <InputError :message="policyForm.errors.max_timer_hours" />
+                                    </div>
+                                    <div class="grid gap-2">
+                                        <p class="text-sm">When nobody is around</p>
+                                        <div class="flex flex-wrap items-center gap-2 text-sm">
+                                            After
+                                            <AppSelect
+                                                v-model="policyForm.silent_timer_minutes"
+                                                :options="silentOptions"
+                                                size="sm"
+                                                class="w-36"
+                                                aria-label="Minutes without SprintSync open"
+                                                :invalid="!!policyForm.errors.silent_timer_minutes"
+                                                data-testid="silent-timer-minutes"
+                                            />
+                                            without SprintSync or SprintSync Desktop open, ask "Still working?", then pause 15 minutes later.
+                                        </div>
+                                        <InputError :message="policyForm.errors.silent_timer_minutes" />
                                     </div>
                                     <details class="text-xs">
                                         <summary class="text-muted-foreground hover:text-foreground w-fit cursor-pointer select-none">
                                             How it works
                                         </summary>
                                         <p class="text-muted-foreground mt-1.5 max-w-prose">
-                                            The time is saved up to the moment the timer was stopped, and both the person and you can see why. Pausing
-                                            or resuming counts as activity, so real overtime keeps running. People without a schedule are only covered
-                                            by the second rule.
+                                            The entry never records more than the limit. The real start and stop times go to a review so you can decide
+                                            about anything past it. Pausing or resuming after the shift keeps real overtime running, but nothing passes the
+                                            limit. SprintSync and SprintSync Desktop tell the server someone is around; a timer nobody has looked at pauses.
                                         </p>
                                     </details>
+                                </div>
+                            </section>
+                            <section class="flex gap-4 p-5" aria-labelledby="rule-tolerance" data-testid="review-tolerances">
+                                <span class="bg-muted text-muted-foreground flex size-9 shrink-0 items-center justify-center rounded-lg">
+                                    <TimerOff class="size-4" aria-hidden="true" />
+                                </span>
+                                <div class="grid min-w-0 flex-1 gap-4">
+                                    <div class="min-w-0">
+                                        <h3 id="rule-tolerance" class="text-sm font-medium">Review tolerances</h3>
+                                        <p class="text-muted-foreground text-sm">
+                                            Small overruns are decided for you, recorded with the rule that decided them, and can be reopened.
+                                        </p>
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-2 text-sm">
+                                        Count lunch past the allowance
+                                        <AppSelect
+                                            v-model="policyForm.lunch_tolerance_minutes"
+                                            :options="lunchToleranceOptions"
+                                            size="sm"
+                                            class="w-44"
+                                            aria-label="Lunch overrun counted automatically"
+                                            data-testid="lunch-tolerance"
+                                        />
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-2 text-sm">
+                                        Accept idle time kept with a reason
+                                        <AppSelect
+                                            v-model="policyForm.idle_auto_accept_minutes"
+                                            :options="idleToleranceOptions"
+                                            size="sm"
+                                            class="w-44"
+                                            aria-label="Idle time accepted automatically"
+                                            data-testid="idle-tolerance"
+                                        />
+                                    </div>
+                                    <div
+                                        v-if="toleranceReviews > 0 && !policyForm.isDirty"
+                                        class="bg-muted/50 flex flex-col gap-2 rounded-lg px-3 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between"
+                                    >
+                                        <span>
+                                            {{ toleranceReviews }} open {{ toleranceReviews === 1 ? 'review falls' : 'reviews fall' }} within these tolerances ({{
+                                                tolerancePreview.lunch
+                                            }}
+                                            lunch, {{ tolerancePreview.idle }} idle). They stay open until you apply.
+                                        </span>
+                                        <Button type="button" variant="outline" size="sm" :disabled="applyingTolerances" @click="applyTolerances">
+                                            Decide {{ toleranceReviews }} now
+                                        </Button>
+                                    </div>
                                 </div>
                             </section>
                         </div>

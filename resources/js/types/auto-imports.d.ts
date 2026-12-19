@@ -163,6 +163,7 @@ declare global {
   const useRemember: typeof import('@inertiajs/vue3').useRemember
   const useSlots: typeof import('vue').useSlots
   const useTemplateRef: typeof import('vue').useTemplateRef
+  const useTimerHeartbeat: typeof import('../composables/useTimerHeartbeat').useTimerHeartbeat
   const useToggle: typeof import('@vueuse/core').useToggle
   const useUserTimezone: typeof import('../composables/useUserTimezone').useUserTimezone
   const useVoiceInput: typeof import('../composables/useVoiceInput').useVoiceInput
@@ -415,6 +416,7 @@ declare module 'vue' {
     readonly useRemember: UnwrapRef<typeof import('@inertiajs/vue3')['useRemember']>
     readonly useSlots: UnwrapRef<typeof import('vue')['useSlots']>
     readonly useTemplateRef: UnwrapRef<typeof import('vue')['useTemplateRef']>
+    readonly useTimerHeartbeat: UnwrapRef<typeof import('../composables/useTimerHeartbeat')['useTimerHeartbeat']>
     readonly useToggle: UnwrapRef<typeof import('@vueuse/core')['useToggle']>
     readonly useUserTimezone: UnwrapRef<typeof import('../composables/useUserTimezone')['useUserTimezone']>
     readonly useVoiceInput: UnwrapRef<typeof import('../composables/useVoiceInput')['useVoiceInput']>

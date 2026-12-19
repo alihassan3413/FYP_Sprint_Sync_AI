@@ -156,6 +156,9 @@ export enum AuditAction {
     PERSON_IMPORT_CONFIRMED = 'person.import_confirmed',
     PERSON_IMPORT_COMPLETED = 'person.import_completed',
     DEPARTMENT_CREATED = 'department.created',
+    DEPARTMENT_RENAMED = 'department.renamed',
+    DEPARTMENT_MERGED = 'department.merged',
+    PERSON_PLACED = 'person.placed',
     ACCOUNT_PROFILE_UPDATED = 'account.profile_updated',
     ACCOUNT_PASSWORD_CHANGED = 'account.password_changed',
     ACCOUNT_AVATAR_UPDATED = 'account.avatar_updated',
@@ -618,6 +621,9 @@ export enum ReviewKind {
     IdleKept = 'idle_kept',
     Activity = 'activity',
     AutoStopped = 'auto_stopped',
+    Overlong = 'overlong',
+    StaleTimer = 'stale_timer',
+    OverlongEntry = 'overlong_entry',
 }
 export type SignupPointData = {
     date: string;
@@ -873,6 +879,7 @@ export type TimerData = {
     server_time: string;
     entry_public_id?: string;
     timezone: string;
+    attention?: 'silent' | 'long_running' | null;
 };
 export enum TimerState {
     Running = 'running',

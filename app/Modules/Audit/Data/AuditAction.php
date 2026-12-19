@@ -112,6 +112,9 @@ enum AuditAction: string
     case PERSON_IMPORT_CONFIRMED = 'person.import_confirmed';
     case PERSON_IMPORT_COMPLETED = 'person.import_completed';
     case DEPARTMENT_CREATED = 'department.created';
+    case DEPARTMENT_RENAMED = 'department.renamed';
+    case DEPARTMENT_MERGED = 'department.merged';
+    case PERSON_PLACED = 'person.placed';
 
     case ACCOUNT_PROFILE_UPDATED = 'account.profile_updated';
     case ACCOUNT_PASSWORD_CHANGED = 'account.password_changed';
@@ -277,6 +280,9 @@ enum AuditAction: string
             self::PERSON_IMPORT_CONFIRMED => 'Teammate import started',
             self::PERSON_IMPORT_COMPLETED => 'Teammate import finished',
             self::DEPARTMENT_CREATED => 'Department created',
+            self::DEPARTMENT_RENAMED => 'Department renamed',
+            self::DEPARTMENT_MERGED => 'Departments merged',
+            self::PERSON_PLACED => 'Department or title changed',
             self::ACCOUNT_PROFILE_UPDATED => 'Profile updated',
             self::ACCOUNT_PASSWORD_CHANGED => 'Password changed',
             self::ACCOUNT_DESKTOP_SIGNED_IN => 'Signed in to SprintSync Desktop',

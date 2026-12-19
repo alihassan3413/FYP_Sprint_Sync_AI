@@ -24,6 +24,7 @@ export interface ServerTimer {
     note: string | null;
     server_time: string;
     entry_public_id: string | null;
+    attention?: 'silent' | 'long_running' | null;
 }
 
 export interface ProjectOption {

@@ -83,7 +83,7 @@ final class NightShiftWorkdayTest extends TestCase
         $this->assertSame(16200, $pulse['selected']['today']['tracked_seconds']);
         $this->assertSame('Carrier sandbox down', $pulse['selected']['plan']['blockers']);
         $this->assertSame(['work'], array_column($pulse['selected']['timeline'], 'kind'));
-        $this->assertSame(['total' => 1, 'done' => 0, 'in_progress' => 0, 'blocked' => true], $row['plan']);
+        $this->assertSame(['total' => 1, 'done' => 0, 'in_progress' => 0, 'blocked' => true, 'current_item' => null], $row['plan']);
     }
 
     public function test_work_after_midnight_joins_the_same_workday_everywhere(): void

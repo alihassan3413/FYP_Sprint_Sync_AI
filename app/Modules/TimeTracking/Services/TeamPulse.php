@@ -20,6 +20,7 @@ use App\Modules\TimeTracking\Models\TimeReview;
 use App\Modules\TimeTracking\Models\TimeSession;
 use App\Modules\TimeTracking\Models\WorkSchedule;
 use App\Modules\TimeTracking\Support\Schedules;
+use App\Modules\TimeTracking\Support\TimePolicies;
 use App\Modules\Workspace\Models\Workspace;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
@@ -55,23 +56,41 @@ final class TeamPulse
     /** @var array<int, string> */
     private array $workdays = [];
 
+    private int $cap = 0;
+
+    /** @var Collection<int, Collection<int, object>> */
+    private Collection $segments;
+
+    /** @var array<int, true> */
+    private array $overlongPeople = [];
+
     public function __construct(
         private readonly TimeTotals $totals,
         private readonly Schedules $schedules,
+        private readonly TimePolicies $policies,
     ) {}
 
     /**
      * @return array{summary: array<string, int>, people: list<array<string, mixed>>}
      */
-    public function team(Workspace $workspace, User $viewer, string $filter, ?string $search): array
+    public function team(Workspace $workspace, User $viewer, string $filter, ?string $search, ?string $department = null): array
     {
         $this->prepare($workspace, $viewer);
 
-        $peopleIds = $workspace->people()->pluck('people.id')->all();
+        $allIds = $workspace->people()->pluck('people.id')->all();
+        $allWorkdays = collect($allIds)->mapWithKeys(fn (int $id) => [$id => $this->workdayOf($id)]);
+        [$searchFrom, $searchTo] = [CarbonImmutable::parse($allWorkdays->min() ?? $this->today->toDateString()), CarbonImmutable::parse($allWorkdays->max() ?? $this->today->toDateString())];
+        $peopleIds = $workspace->people()
+            ->when($department === 'none', fn (Builder $query) => $query->whereNull('people.department_id'))
+            ->when($department !== null && $department !== 'none', fn (Builder $query) => $query->whereIn('people.department_id', $workspace->departments()->select('id')->where('public_id', $department)))
+            ->when($search !== null, fn (Builder $query) => $this->search($query, $workspace, (string) $search, $searchFrom, $searchTo))
+            ->pluck('people.id')->all();
         $sessions = $this->sessions->only($peopleIds);
         $byStatus = $sessions->groupBy(fn (TimeSession $session) => self::status($session), preserveKeys: true)->map->keys();
         $workdays = collect($peopleIds)->mapWithKeys(fn (int $id) => [$id => $this->workdayOf($id)]);
         [$from, $to] = [CarbonImmutable::parse($workdays->min() ?? $this->today->toDateString()), CarbonImmutable::parse($workdays->max() ?? $this->today->toDateString())];
+        $this->overlongPeople = array_fill_keys($this->overlongEntries($workspace->id, $from, $to)->filter(fn (TimeEntry $entry) => ($workdays[$entry->person_id] ?? null) === $entry->period_start->toDateString())->pluck('person_id')->all(), true);
+        $attention = collect($peopleIds)->filter(fn (int $id) => $this->needsAttention($id))->values()->all();
         $todayRows = collect($this->totals->grouped(new TimeQuery($workspace->id, from: $from, to: $to), ['person_id', 'task_id', 'period_start']))
             ->filter(fn (array $row) => ($workdays[$row['person_id']] ?? null) === $row['period_start']);
         $trackedByPerson = $todayRows->groupBy('person_id')->map->sum('seconds');
@@ -82,34 +101,39 @@ final class TeamPulse
         $plans = $this->planSummaries($workspace, $workdays->all());
         $blocked = collect($plans)->filter(fn (array $plan) => $plan['blocked'])->keys()->all();
 
-        $people = $workspace->people()->orderBy('name')
+        $people = $workspace->people()->orderBy('name')->whereIn('people.id', $peopleIds ?: [0])->with('department:id,public_id,name')
             ->when(in_array($filter, ['working', 'idle', 'lunch', 'paused'], true), fn (Builder $query) => $query->whereIn('people.id', ($byStatus[$filter] ?? collect())->all() ?: [0]))
             ->when($filter === 'offline', fn (Builder $query) => $query->whereNotIn('people.id', $byStatus->except('offline')->flatten()->all() ?: [0]))
-            ->when($filter === 'review', fn (Builder $query) => $query->whereIn('people.id', $openReviews->filter()->keys()->all() ?: [0]))
+            ->when($filter === 'review', fn (Builder $query) => $query->whereIn('people.id', array_unique([...$openReviews->filter()->keys()->all(), ...$attention]) ?: [0]))
             ->when($filter === 'blocked', fn (Builder $query) => $query->whereIn('people.id', $blocked ?: [0]))
-            ->when($search !== null, fn (Builder $query) => $this->search($query, $workspace, (string) $search, $from, $to))
-            ->get(['people.id', 'people.public_id', 'people.name', 'people.title', 'people.user_id']);
+            ->get(['people.id', 'people.public_id', 'people.name', 'people.title', 'people.user_id', 'people.department_id']);
 
         $rows = $people->map(function (Person $person) use ($trackedByPerson, $tasksByPerson, $openReviews, $estimates, $plans) {
             $session = $this->sessions->get($person->id);
             $taskIds = array_unique(array_filter([...($tasksByPerson[$person->id] ?? []), $session?->task_id]));
 
+            $planItem = $plans[$person->id]['current_item'] ?? null;
+
             return [
                 'public_id' => $person->public_id,
                 'name' => $person->name,
                 'title' => $person->title,
+                'department' => $person->department === null ? null : ['public_id' => $person->department->public_id, 'name' => $person->department->name],
+                'plan_item' => $session?->task_id === null ? $planItem : null,
                 'status' => self::status($session),
                 'current' => $this->current($session),
                 'live' => $session?->state === TimerState::Running,
-                'tracked_today_seconds' => (int) ($trackedByPerson[$person->id] ?? 0) + $this->todaySessionSeconds($session),
+                'tracked_today_seconds' => (int) ($trackedByPerson[$person->id] ?? 0) + $this->todaySessionSeconds($session, $this->workdayOf($person->id)),
                 'tasks_today' => count($taskIds),
                 'estimate' => $session?->task_id !== null && $this->visible($session->project_id) ? ($estimates[$session->task_id] ?? null) : null,
+                'finish' => $this->finish($session, $estimates),
                 'open_reviews' => $openReviews[$person->id] ?? 0,
+                'attention' => $this->needsAttention($person->id),
                 'plan' => $plans[$person->id] ?? null,
             ];
         })->values()->all();
 
-        $tracked = collect($peopleIds)->sum(fn (int $id) => (int) ($trackedByPerson[$id] ?? 0) + $this->todaySessionSeconds($sessions->get($id)));
+        $tracked = collect($peopleIds)->sum(fn (int $id) => (int) ($trackedByPerson[$id] ?? 0) + $this->todaySessionSeconds($sessions->get($id), $this->workdayOf($id)));
 
         return [
             'summary' => [
@@ -120,11 +144,13 @@ final class TeamPulse
                 'offline' => count($peopleIds) - $byStatus->except('offline')->sum(fn (Collection $ids) => $ids->count()),
                 'tracked_seconds' => $tracked,
                 'completed_today' => $this->completedTasks($workspace)->whereIn('assigned_to', $workspace->people()->whereNotNull('user_id')->select('user_id'))->count(),
-                'needs_review' => $openReviews->only($peopleIds)->filter()->count(),
+                'needs_review' => count(array_intersect(array_unique([...$openReviews->filter()->keys()->all(), ...$attention]), $peopleIds)),
                 'checked_in' => count(array_intersect(array_keys($plans), $peopleIds)),
                 'blocked' => count(array_intersect($blocked, $peopleIds)),
             ],
             'people' => $rows,
+            'groups' => $this->groups($rows),
+            'departments' => $this->departments($workspace),
         ];
     }
 
@@ -133,6 +159,7 @@ final class TeamPulse
         $this->prepare($workspace, $viewer);
         $session = $this->sessions->get($person->id);
         $workday = $this->workdayOf($person->id);
+        $this->overlongPeople = array_fill_keys($this->overlongEntries($workspace->id, CarbonImmutable::parse($workday), CarbonImmutable::parse($workday))->where('person_id', $person->id)->pluck('person_id')->all(), true);
 
         $entries = TimeEntry::query()->active()->where('person_id', $person->id)
             ->whereIn('source', TimeEntrySource::WORK)
@@ -140,7 +167,7 @@ final class TeamPulse
             ->get(['project_id', 'task_id', 'project_name', 'task_title', 'duration_seconds']);
 
         $worked = $entries->groupBy(fn (TimeEntry $entry) => "{$entry->project_id}:{$entry->task_id}")
-            ->map(fn (Collection $group) => ['project_id' => $group->first()->project_id, 'task_id' => $group->first()->task_id, 'project' => $group->first()->project_name, 'task' => $group->first()->task_title, 'seconds' => (int) $group->sum('duration_seconds')]);
+            ->map(fn (Collection $group) => ['project_id' => $group->first()->project_id, 'task_id' => $group->first()->task_id, 'project' => $group->first()->project_name, 'task' => $group->first()->task_title, 'seconds' => (int) $group->sum(fn (TimeEntry $entry) => min($entry->duration_seconds, $this->cap))]);
 
         if ($session !== null) {
             $key = "{$session->project_id}:{$session->task_id}";
@@ -149,7 +176,7 @@ final class TeamPulse
                 'task_id' => $session->task_id,
                 'project' => $session->project_name,
                 'task' => $session->task_title,
-                'seconds' => ($worked->get($key)['seconds'] ?? 0) + $this->todaySessionSeconds($session),
+                'seconds' => ($worked->get($key)['seconds'] ?? 0) + $this->todaySessionSeconds($session, $this->workdayOf($person->id)),
             ];
         }
 
@@ -162,12 +189,14 @@ final class TeamPulse
             'public_id' => $person->public_id,
             'name' => $person->name,
             'title' => $person->title,
+            'department' => $person->department === null ? null : ['public_id' => $person->department->public_id, 'name' => $person->department->name],
             'workday' => $workday,
+            'attention' => $this->needsAttention($person->id),
             'status' => self::status($session),
             'current' => $this->current($session),
             'estimate' => $session?->task_id !== null && $this->visible($session->project_id) ? ($estimates[$session->task_id] ?? null) : null,
             'today' => [
-                'tracked_seconds' => (int) $entries->sum('duration_seconds') + $this->todaySessionSeconds($session),
+                'tracked_seconds' => $this->totals->seconds(new TimeQuery($workspace->id, personId: $person->id, from: CarbonImmutable::parse($workday), to: CarbonImmutable::parse($workday))) + $this->todaySessionSeconds($session, $workday),
                 'expected_seconds' => $this->expectedSeconds($person, $workday),
                 'idle_seconds' => $this->sumOf($timeline, 'idle'),
                 'lunch_seconds' => $this->sumOf($timeline, 'lunch'),
@@ -199,7 +228,7 @@ final class TeamPulse
 
     /**
      * @param  array<int, string>  $workdays
-     * @return array<int, array{total: int, done: int, in_progress: int, blocked: bool}>
+     * @return array<int, array{total: int, done: int, in_progress: int, blocked: bool, current_item: array<string, mixed>|null}>
      */
     private function planSummaries(Workspace $workspace, array $workdays): array
     {
@@ -210,6 +239,9 @@ final class TeamPulse
             ->filter(fn (DailyPlan $plan) => ($workdays[$plan->person_id] ?? null) === $plan->work_date->toDateString());
         $counts = DailyPlanItem::query()->whereIn('daily_plan_id', $plans->pluck('id')->all() ?: [0])
             ->selectRaw('daily_plan_id, status, count(*) as items')->groupBy('daily_plan_id', 'status')->toBase()->get()->groupBy('daily_plan_id');
+        $started = DailyPlanItem::query()->whereIn('daily_plan_id', $plans->pluck('id')->all() ?: [0])->where('status', PlanItemStatus::InProgress->value)
+            ->orderBy('started_at')->get(['daily_plan_id', 'task_id', 'project_id', 'title', 'project_name', 'started_at'])->keyBy('daily_plan_id');
+        $planEstimates = Task::query()->whereIn('id', $started->pluck('task_id')->filter()->all() ?: [0])->pluck('estimate_minutes', 'id');
 
         $summaries = [];
 
@@ -225,6 +257,7 @@ final class TeamPulse
                 'done' => $byStatus[PlanItemStatus::Done->value] ?? 0,
                 'in_progress' => $byStatus[PlanItemStatus::InProgress->value] ?? 0,
                 'blocked' => $plan->blockers !== null,
+                'current_item' => ($item = $started->get($plan->id)) === null ? null : $this->planItemRow($item, $planEstimates),
             ];
         }
 
@@ -264,6 +297,55 @@ final class TeamPulse
         ];
     }
 
+    /**
+     * @param  Collection<int|string, int|null>  $estimates
+     * @return array<string, mixed>
+     */
+    private function planItemRow(DailyPlanItem $item, Collection $estimates): array
+    {
+        $restricted = $item->task_id !== null && ! $this->visible($item->project_id);
+        $minutes = $restricted || $item->task_id === null ? null : ($estimates[$item->task_id] ?? null);
+
+        return [
+            'title' => $restricted ? null : $item->title,
+            'project' => $restricted ? self::RESTRICTED : $item->project_name,
+            'is_task' => $item->task_id !== null,
+            'started_at' => $item->started_at?->toIso8601String(),
+            'estimate_seconds' => $minutes === null ? null : (int) $minutes * 60,
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     * @return list<array<string, mixed>>
+     */
+    private function groups(array $rows): array
+    {
+        return collect($rows)->groupBy(fn (array $row) => $row['department']['public_id'] ?? 'none')
+            ->map(fn (Collection $members, string $key) => [
+                'key' => $key,
+                'name' => $members->first()['department']['name'] ?? 'No department',
+                'people' => $members->count(),
+                'counts' => collect(['working', 'idle', 'lunch', 'paused', 'offline'])->mapWithKeys(fn (string $status) => [$status => $members->where('status', $status)->count()])->all(),
+                'blocked' => $members->filter(fn (array $row) => $row['plan']['blocked'] ?? false)->count(),
+                'needs_review' => $members->filter(fn (array $row) => $row['open_reviews'] > 0 || $row['attention'])->count(),
+                'tracked_seconds' => $members->sum('tracked_today_seconds'),
+                'live' => $members->where('live', true)->count(),
+                'members' => $members->pluck('public_id')->all(),
+            ])
+            ->sortBy(fn (array $group) => [$group['key'] === 'none' ? 1 : 0, mb_strtolower($group['name'])])
+            ->values()->all();
+    }
+
+    /**
+     * @return list<array{public_id: string, name: string, people: int}>
+     */
+    private function departments(Workspace $workspace): array
+    {
+        return $workspace->departments()->withCount(['people' => fn (Builder $query) => $query->whereNull('removed_at')])->orderBy('name')->get(['id', 'public_id', 'name'])
+            ->map(fn ($department) => ['public_id' => $department->public_id, 'name' => $department->name, 'people' => (int) $department->people_count])->values()->all();
+    }
+
     private function prepare(Workspace $workspace, User $viewer): void
     {
         $this->now = CarbonImmutable::now();
@@ -273,6 +355,10 @@ final class TeamPulse
         $this->visibleProjects = array_fill_keys($workspace->accessibleProjectsFor($viewer)->pluck('id')->all(), true);
         $this->sessions = TimeSession::query()->where('workspace_id', $workspace->id)->whereNotNull('active_person_id')->get()->keyBy('person_id')->toBase();
         $this->versions = $this->schedules->versions($workspace->id);
+        $this->cap = $this->policies->at($workspace->id)->maxTimerSeconds;
+        $this->segments = DB::table('time_session_segments')->whereIn('time_session_id', $this->sessions->pluck('id')->all() ?: [0])
+            ->get(['time_session_id', 'started_at', 'ended_at'])->groupBy('time_session_id');
+        $this->overlongPeople = [];
         $this->timezone = $workspace->timezone;
         $this->workdays = [];
     }
@@ -311,7 +397,8 @@ final class TeamPulse
             'task' => $visible ? $session->task_title : null,
             'started_at' => $session->started_at->toIso8601String(),
             'state_changed_at' => ($session->state_changed_at ?? $session->started_at)->toIso8601String(),
-            'elapsed_seconds' => $session->elapsedSeconds($this->now),
+            'elapsed_seconds' => min($session->elapsedSeconds($this->now), $this->cap),
+            'stale' => $this->isStale($session),
         ];
     }
 
@@ -320,9 +407,72 @@ final class TeamPulse
         return $projectId !== null && isset($this->visibleProjects[$projectId]);
     }
 
-    private function todaySessionSeconds(?TimeSession $session): int
+    private function todaySessionSeconds(?TimeSession $session, string $workday): int
     {
-        return $session?->elapsedSeconds($this->now) ?? 0;
+        if ($session === null) {
+            return 0;
+        }
+
+        $from = CarbonImmutable::parse($workday, $this->timezone)->utc();
+        $overlap = fn (CarbonInterface $start, CarbonInterface $end) => max(0, $end->getTimestamp() - max($start->getTimestamp(), $from->getTimestamp()));
+        $seconds = ($this->segments->get($session->id) ?? collect())->sum(fn (object $segment) => $overlap(CarbonImmutable::parse($segment->started_at, 'UTC'), CarbonImmutable::parse($segment->ended_at, 'UTC')));
+
+        if ($session->state === TimerState::Running && $session->segment_started_at !== null) {
+            $seconds += $overlap($session->segment_started_at, $this->now);
+        }
+
+        return min($seconds, $this->cap);
+    }
+
+    /**
+     * @param  array<int, array{estimate_seconds: int|null, actual_seconds: int}>  $estimates
+     * @return array{estimate_seconds: int|null, remaining_seconds: int|null, ends_at: string|null, progressing: bool}|null
+     */
+    private function finish(?TimeSession $session, array $estimates): ?array
+    {
+        if ($session === null || $session->task_id === null || ! $this->visible($session->project_id)) {
+            return null;
+        }
+
+        $estimate = $estimates[$session->task_id]['estimate_seconds'] ?? null;
+        $progressing = $session->state === TimerState::Running && ! $this->isStale($session);
+
+        if ($estimate === null) {
+            return ['estimate_seconds' => null, 'remaining_seconds' => null, 'ends_at' => null, 'progressing' => $progressing];
+        }
+
+        $remaining = $estimate - min($session->elapsedSeconds($this->now), $this->cap);
+
+        return [
+            'estimate_seconds' => $estimate,
+            'remaining_seconds' => $remaining,
+            'ends_at' => $progressing && $remaining > 0 ? $this->now->addSeconds($remaining)->toIso8601String() : null,
+            'progressing' => $progressing,
+        ];
+    }
+
+    private function isStale(TimeSession $session): bool
+    {
+        return $session->started_at->lessThan($this->now->subSeconds($this->cap)) || $session->elapsedSeconds($this->now) > $this->cap;
+    }
+
+    private function needsAttention(int $personId): bool
+    {
+        $session = $this->sessions->get($personId);
+
+        return ($session !== null && $this->isStale($session)) || isset($this->overlongPeople[$personId]);
+    }
+
+    /**
+     * @return Collection<int, TimeEntry>
+     */
+    private function overlongEntries(int $workspaceId, CarbonImmutable $from, CarbonImmutable $to): Collection
+    {
+        return TimeEntry::query()->active()->where('workspace_id', $workspaceId)->where('source', TimeEntrySource::Tracked->value)
+            ->where('duration_seconds', '>', $this->cap)
+            ->whereDate('period_start', '>=', $from->toDateString())->whereDate('period_start', '<=', $to->toDateString())
+            ->whereDoesntHave('adjustments', fn (Builder $q) => $q->whereNull('voided_at'))
+            ->get(['id', 'person_id', 'period_start']);
     }
 
     /**
@@ -385,11 +535,17 @@ final class TeamPulse
     private function timeline(Person $person, ?TimeSession $session, string $workday): array
     {
         $items = [];
-        $add = function (string $kind, CarbonInterface $from, ?CarbonInterface $to, ?string $label) use (&$items) {
-            $items[] = ['kind' => $kind, 'started_at' => CarbonImmutable::instance($from)->utc(), 'ended_at' => $to === null ? null : CarbonImmutable::instance($to)->utc(), 'label' => $label];
+        $dayStart = CarbonImmutable::parse($workday, $this->timezone)->utc();
+        $add = function (string $kind, CarbonInterface $from, ?CarbonInterface $to, ?string $label) use (&$items, $dayStart) {
+            $to = $to === null ? null : CarbonImmutable::instance($to)->utc();
+
+            if ($to !== null && $to->lessThanOrEqualTo($dayStart)) {
+                return;
+            }
+
+            $items[] = ['kind' => $kind, 'started_at' => CarbonImmutable::instance($from)->utc()->max($dayStart), 'ended_at' => $to, 'label' => $label];
         };
         $label = fn (?int $projectId, ?string $project, ?string $task) => $this->visible($projectId) ? ($task ?? $project) : self::RESTRICTED;
-        $dayStart = CarbonImmutable::parse($workday, $this->timezone)->utc();
 
         $sessionIds = TimeSession::query()->where('person_id', $person->id)
             ->where('started_at', '>=', $dayStart->subDay())->where('started_at', '<', $dayStart->addDays(2))

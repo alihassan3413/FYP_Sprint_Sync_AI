@@ -106,6 +106,7 @@ function toggleLaunchAtLogin(event: Event) {
                 Timer paused · {{ state.policy?.idle_seconds ? Math.round(state.policy.idle_seconds / 60) : '' }} minutes inactivity
             </p>
             <p v-else-if="timer.state === 'paused'" class="status" data-testid="paused">Paused</p>
+            <p v-if="timer.attention === 'long_running'" class="status" data-testid="long-running">Running unusually long. Stop it if you've finished.</p>
             <div class="actions" :class="{ three: timer.state === 'running' && state.policy?.lunch_enabled }">
                 <button v-if="timer.state === 'running' && state.policy?.lunch_enabled" class="btn" type="button" data-testid="lunch-start" @click="app.startLunch()">Lunch</button>
                 <button v-if="timer.state === 'running'" class="btn" type="button" data-testid="pause" @click="app.pause()">Pause</button>

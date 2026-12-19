@@ -48,25 +48,15 @@ final class StopAbandonedTimerAction
         }
 
         $policy = $this->policies->at($session->workspace_id, $now);
-        $lastChange = CarbonImmutable::instance($session->state_changed_at ?? $session->started_at);
-        $candidates = [];
+        $lastChange = CarbonImmutable::instance($session->state_changed_at ?? $session->started_at)->utc();
+        $candidates = [['at' => CarbonImmutable::instance($session->started_at)->utc()->addSeconds($policy->maxTimerSeconds), 'reason' => TimerStopReason::MaxDuration]];
 
         if ($policy->autoStopAfterShiftSeconds !== null && ($shiftEnd = $this->schedules->shiftEnd($session)) !== null) {
             $candidates[] = ['at' => $shiftEnd->max($lastChange)->addSeconds($policy->autoStopAfterShiftSeconds), 'reason' => TimerStopReason::ShiftEnded];
         }
 
-        if ($policy->maxTimerSeconds !== null) {
-            $candidates[] = ['at' => $lastChange->addSeconds($policy->maxTimerSeconds), 'reason' => TimerStopReason::MaxDuration];
-        }
-
-        if ($candidates === []) {
-            return null;
-        }
-
         usort($candidates, fn (array $a, array $b) => $a['at'] <=> $b['at']);
-        $earliest = $candidates[0];
-        $effectiveFrom = CarbonImmutable::instance($policy->effectiveFrom ?? $now)->utc();
 
-        return ['at' => $earliest['at']->max($effectiveFrom)->utc(), 'reason' => $earliest['reason']];
+        return ['at' => $candidates[0]['at']->max($lastChange)->utc(), 'reason' => $candidates[0]['reason']];
     }
 }

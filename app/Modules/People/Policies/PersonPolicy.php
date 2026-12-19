@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Modules\People\Models\Person;
 use App\Modules\Workspace\Data\FinancePermission;
 use App\Modules\Workspace\Models\Workspace;
+use App\UserRole;
 
 /**
  * People data sits behind the same owner-only boundary as Finance in v1:
@@ -34,6 +35,11 @@ final class PersonPolicy
     public function update(User $user, Person $person): bool
     {
         return $person->workspace->allowsFinance($user, FinancePermission::PeopleManage);
+    }
+
+    public function organize(User $user, Workspace $workspace): bool
+    {
+        return ! $workspace->isClient($user) && $workspace->userHasAtLeast($user, UserRole::ADMIN);
     }
 
     public function delete(User $user, Person $person): bool
